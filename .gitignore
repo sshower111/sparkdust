@@ -10,3 +10,4 @@ build-device/
 backups/
 # Signed with a personal Apple Account
 shortcuts/
+__pycache__/

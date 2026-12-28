@@ -44,6 +44,7 @@ targets:
         # Lets the brain move at the full 120 frames a second.
         CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: $(APP_NAME) takes photos that you can ask about. They only go to your Mac.
         NSMicrophoneUsageDescription: $(APP_NAME) listens while you record so it can turn your words into a note.
         NSSpeechRecognitionUsageDescription: $(APP_NAME) turns your speech into text on this iPhone.
     configFiles:

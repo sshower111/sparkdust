@@ -6,7 +6,8 @@ import Testing
 @testable import IdeaCore
 
 /// A made-up checkout page, or colored noise, which hardly compresses.
-func madeUpPicture(width: Int = 700, height: Int = 900, noise: Bool = false, type: String = "public.png") -> Data {
+func madeUpPicture(width: Int = 700, height: Int = 900, noise: Bool = false, type: String = "public.png",
+                   lines: [String] = ["Lantern Shop checkout", "Paper lantern, set of 3    $18.00", "Shipping    $4.50", "Total    $22.50", "[ Pay in one tap ]", "No account needed"]) -> Data {
     let page = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     page.setFillColor(CGColor(gray: 1, alpha: 1))
@@ -16,7 +17,7 @@ func madeUpPicture(width: Int = 700, height: Int = 900, noise: Bool = false, typ
         let bytes = page.data!.assumingMemoryBound(to: UInt8.self)
         for index in 0..<(width * height * 4) { seed = seed &* 1_664_525 &+ 1_013_904_223; bytes[index] = UInt8(seed >> 24) }
     } else {
-        for (row, line) in ["Lantern Shop checkout", "Paper lantern, set of 3    $18.00", "Shipping    $4.50", "Total    $22.50", "[ Pay in one tap ]", "No account needed"].enumerated() {
+        for (row, line) in lines.enumerated() {
             let font = CTFontCreateWithName("Helvetica" as CFString, 34, nil)
             let text = NSAttributedString(string: line, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
             page.textPosition = CGPoint(x: 50, y: height - 120 - row * 90)

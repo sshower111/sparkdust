@@ -8,6 +8,8 @@ struct IdeaCaptureApp: App {
     var body: some Scene {
         WindowGroup {
             HomeView()
+                // The accent color is only for what iOS draws itself, like the photo picker, whose marks are white.
+                .tint(.primary)
                 .environment(model)
                 .task { await model.resume() }
                 .onOpenURL { file in Task { await open(file) } }

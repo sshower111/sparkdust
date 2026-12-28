@@ -14,12 +14,24 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Folder", value: model.vaultName ?? "Not chosen")
-                    Button(model.vaultName == nil ? "Choose Folder" : "Change Folder") { picksFolder = true }
+                    if model.mac != nil {
+                        Picker("Keep notes on", selection: keepsOnMac) {
+                            Text("Your Mac").tag(true)
+                            Text("This iPhone").tag(false)
+                        }
+                    }
+                    if let vault = model.macVault {
+                        LabeledContent("Vault", value: vault)
+                    } else {
+                        LabeledContent("Folder", value: model.phoneVault ?? "Not chosen")
+                        Button(model.phoneVault == nil ? "Choose Folder" : "Change Folder") { picksFolder = true }
+                    }
                 } header: {
                     Text("Obsidian vault")
                 } footer: {
-                    Text("Pick the folder that has your vault's name. Your notes go into a folder called \(Note.home), sorted by topic once they're tidied.")
+                    Text(model.macVault == nil
+                        ? "Pick the folder that has your vault's name. Your notes go into a folder called \(Note.home), sorted by topic once they're tidied."
+                        : "Notes go straight into the \(Note.home) folder of the vault on your Mac, sorted by topic. Nothing has to be synced.")
                 }
 
                 Section {
@@ -70,10 +82,12 @@ struct SettingsView: View {
                     Text("In the Settings app, open Action Button, swipe to Shortcut and choose Capture Idea. Press once to start recording and again to save.")
                 }
 
-                Section {
-                    Text("In Shortcuts, make an automation for when \(appName) is closed. Have it run GitSync's sync action, and set it to run immediately.")
-                } header: {
-                    Text("Sync to GitHub")
+                if model.macVault == nil {
+                    Section {
+                        Text("In Shortcuts, make an automation for when \(appName) is closed. Have it run GitSync's sync action, and set it to run immediately.")
+                    } header: {
+                        Text("Sync to GitHub")
+                    }
                 }
             }
             .navigationTitle("Settings")
@@ -88,6 +102,10 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private var keepsOnMac: Binding<Bool> {
+        Binding(get: { model.macVault != nil }, set: { onMac in Task { await model.keepNotes(onMac: onMac) } })
     }
 
     private func saveMac() {

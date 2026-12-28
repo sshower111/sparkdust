@@ -25,6 +25,8 @@ public struct Idea: Codable, Identifiable, Hashable, Sendable {
     public var tidy: CleanedIdea?
     /// Where the note landed, relative to the vault, e.g. "Sparkdust/App Ideas/2026-12-28 Gym app.md".
     public var notePath: String?
+    /// The note is in the vault on the Mac, and not in the one on this phone.
+    public var isOnMac: Bool?
     /// Why the last attempt to save failed, in words the user can act on.
     public var problem: String?
 

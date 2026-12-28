@@ -1,6 +1,8 @@
 """Everything said in here is made up. Run: python3 mac/test_gatekeeper.py
 With SPARKDUST_LIVE=1, Whisper also writes up a sentence spoken by one of the Mac's voices."""
 import array
+import base64
+import contextlib
 import http.client
 import json
 import os
@@ -116,6 +118,101 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.send("/transcribe", b"\0\0\0", content_type="audio/l16")[0], 400)
         for method in ("GET", "DELETE", "OPTIONS"):
             self.assertEqual(self.send("/transcribe", b"", method)[0], 501)
+
+    def ask(self, what, body=None, **headers):
+        headers = {"content_type": "application/json", **headers}
+        status, answer = self.send(f"/vault/{what}", json.dumps(body or {}), **headers)
+        return status, json.loads(answer)
+
+    def add(self, folder, name, data, kind="md"):
+        return self.ask("add", {"folder": folder, "name": name, "type": kind, "data": base64.b64encode(data).decode()})
+
+    @contextlib.contextmanager
+    def vault(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = os.path.join(os.path.realpath(folder), "My Vault")
+            os.mkdir(root)
+            setting = os.path.join(folder, "vault")
+            with open(setting, "w") as file:
+                file.write(root + "\n")
+            with mock.patch.object(gatekeeper, "VAULT_FILE", setting):
+                yield root
+
+    def files(self, root):
+        return sorted(os.path.relpath(os.path.join(place, name), root) for place, _, names in os.walk(root) for name in names)
+
+    def test_a_note_is_added_and_never_replaced(self):
+        with self.vault() as root:
+            self.assertEqual(self.add("Garden", "2026-12-28 Töpfe", b"one"), (200, {"path": "Sparkdust/Garden/2026-12-28 Töpfe.md"}))
+            self.assertEqual(self.add("Garden", "2026-12-28 Töpfe", b"two"), (200, {"path": "Sparkdust/Garden/2026-12-28 Töpfe 2.md"}))
+            # The answer got lost, so the phone sends it again.
+            self.assertEqual(self.add("Garden", "2026-12-28 Töpfe", b"two"), (200, {"path": "Sparkdust/Garden/2026-12-28 Töpfe 2.md"}))
+            self.assertEqual(self.add("", "Loose", b"three"), (200, {"path": "Sparkdust/Loose.md"}))
+            self.assertEqual(self.add("Attachments", "Loose", b"\xff\xd8", "jpg"), (200, {"path": "Sparkdust/Attachments/Loose.jpg"}))
+            # No drafts are left behind.
+            self.assertEqual(self.files(root), ["Sparkdust/Attachments/Loose.jpg", "Sparkdust/Garden/2026-12-28 Töpfe 2.md",
+                                                "Sparkdust/Garden/2026-12-28 Töpfe.md", "Sparkdust/Loose.md"])
+            with open(os.path.join(root, "Sparkdust/Garden/2026-12-28 Töpfe.md"), "rb") as file:
+                self.assertEqual(file.read(), b"one")
+
+    def test_many_notes_at_once_all_get_their_own_name(self):
+        with self.vault() as root:
+            threads = [threading.Thread(target=self.add, args=("Garden", "Pots", str(number).encode())) for number in range(12)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(len(self.files(root)), 12)
+
+    def test_nothing_gets_out_of_the_folder(self):
+        with self.vault() as root:
+            outside = os.path.join(os.path.dirname(root), "outside")
+            os.mkdir(outside)
+            for folder, name in [("..", "a"), ("../..", "a"), ("a/b", "a"), ("/tmp", "a"), (".obsidian", "a"), ("Garden", "../a"), ("Garden", ".a"),
+                                 ("Garden", ""), ("Garden", "a\0b"), ("Garden", "a/b"), ("Garden", "x" * 300), (None, "a"), ("Garden", 5)]:
+                self.assertEqual(self.add(folder, name, b"x")[0], 400, (folder, name))
+            self.assertEqual(self.add("Garden", "a", b"x", "sh")[0], 400)
+            self.assertEqual(self.ask("add", {"folder": "Garden"})[0], 400)
+            self.assertEqual(self.ask("add", {"folder": "", "name": "a", "type": "md", "data": "not base64!"})[0], 400)
+            os.mkdir(os.path.join(root, "Sparkdust"))
+            os.symlink(outside, os.path.join(root, "Sparkdust", "Link"))
+            self.assertEqual(self.add("Link", "a", b"x")[0], 400)
+            self.assertEqual(self.files(os.path.dirname(root)), ["vault"])
+
+    def test_the_phone_reads_its_own_notes_and_only_the_names_of_others(self):
+        with self.vault() as root:
+            self.add("Garden", "2026-12-01 Pots", b"# Pots")
+            self.add("Attachments", "2026-12-01 Pots", b"x", "jpg")
+            self.add("", "2026-12-02 Loose", b"# Loose")
+            for path in ("Diary/Secret.md", ".obsidian/Hidden.md", "Sparkdust/.trash/Gone.md"):
+                os.makedirs(os.path.join(root, os.path.dirname(path)), exist_ok=True)
+                with open(os.path.join(root, path), "w") as file:
+                    file.write("private")
+            os.symlink(os.path.join(root, "Diary/Secret.md"), os.path.join(root, "Sparkdust/Link.md"))
+            status, names = self.ask("names")
+            self.assertEqual((status, names["vault"], names["topics"]), (200, "My Vault", ["Attachments", "Garden"]))
+            self.assertEqual(sorted(names["notes"]), ["2026-12-01 Pots", "2026-12-02 Loose", "Secret"])
+            self.assertEqual(self.ask("ideas"), (200, {"ideas": [
+                {"path": "Sparkdust/2026-12-02 Loose.md", "markdown": "# Loose"}, {"path": "Sparkdust/Garden/2026-12-01 Pots.md", "markdown": "# Pots"}]}))
+
+    def test_web_pages_get_no_notes(self):
+        with self.vault() as root:
+            for headers in ({"content_type": "text/plain"}, {"host": "evil.example"}, {"host": "evil.example:11435"}, {"host": "localhost.evil.example"}):
+                for what in ("names", "ideas", "add"):
+                    self.assertEqual(self.ask(what, {"folder": "", "name": "a", "type": "md", "data": ""}, **headers)[0], 403, headers)
+            self.assertEqual(self.ask("names", host="mac.example.ts.net")[0], 200)
+            self.assertEqual(self.files(root), [])
+
+    def test_without_a_vault_it_says_so(self):
+        with self.vault() as root:
+            os.rmdir(root)
+            self.assertEqual(self.ask("names")[0], 404)
+            self.assertEqual(self.add("", "a", b"x")[0], 404)
+            with open(gatekeeper.VAULT_FILE, "w"):
+                pass
+            self.assertEqual(self.ask("names")[0], 404)
+        with mock.patch.object(gatekeeper, "VAULT_FILE", "/nowhere"):
+            self.assertEqual(self.ask("ideas")[0], 404)
 
     @unittest.skipUnless(os.environ.get("SPARKDUST_LIVE"), "asks the real Whisper")
     def test_whisper_writes_up_what_was_said(self):

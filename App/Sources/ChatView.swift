@@ -15,11 +15,20 @@ struct ChatView: View {
     @State private var problem: String?
     @State private var failures = 0
     /// Screenshots for the next question. They only go to the user's Mac, and nothing keeps them.
-    @State private var pictures: [Data] = []
     @State private var picked: [PhotosPickerItem] = []
+    /// The ones that are ready. Shrinking a large photo takes a moment.
+    @State private var ready: [PhotosPickerItem: Data] = [:]
+    /// The ones from the camera.
+    @State private var taken: [Data] = []
+    @State private var showsPhotos = false
+    @State private var showsCamera = false
     @FocusState private var isTyping: Bool
 
     private var mac: URL? { model.mac }
+    private var pictures: [Data] { picked.compactMap { ready[$0] } + taken }
+    private var isLoading: Bool { picked.contains { ready[$0] == nil } }
+    /// How many of the pictures may come from the library, next to the ones from the camera.
+    private var mostPicked: Int { IdeaChat.mostPictures - taken.count }
 
     var body: some View {
         ScrollView {
@@ -62,7 +71,24 @@ struct ChatView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { if mac != nil { field } }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if mac != nil {
+                VStack(spacing: 0) {
+                    field
+                    if showsPhotos { photos }
+                }
+            }
+        }
+        // The photos take the place of the keyboard, and the other way around.
+        .onChange(of: isTyping) { _, isTyping in if isTyping { show(photos: false) } }
+        .onChange(of: picked) { before, now in Task { await load(now.filter { !before.contains($0) }) } }
+        .fullScreenCover(isPresented: $showsCamera) {
+            CameraView(room: mostPicked - picked.count) { photos in
+                taken += photos
+                showsCamera = false
+                if !photos.isEmpty { show(photos: false) }
+            }
+        }
         .navigationTitle("Ask")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { Task { await model.question.cancel() } }
@@ -124,7 +150,7 @@ struct ChatView: View {
     private var field: some View {
         let isListening = model.question.isListening
         return VStack(alignment: .leading, spacing: 0) {
-            if !pictures.isEmpty || !picked.isEmpty { attached }
+            if !picked.isEmpty || !taken.isEmpty { attached }
             HStack(alignment: .bottom, spacing: 4) {
                 plus
                 if isListening {
@@ -168,7 +194,7 @@ struct ChatView: View {
                         .contentShape(.rect)
                 }
                 .animation(.smooth(duration: 0.15), value: model.question.level)
-                .disabled(current != nil || !picked.isEmpty)
+                .disabled(current != nil || isLoading)
             }
         }
         // Any larger, and the field would cover the answers.
@@ -181,38 +207,67 @@ struct ChatView: View {
     }
 
     private var plus: some View {
-        PhotosPicker(selection: $picked, maxSelectionCount: max(1, IdeaChat.mostPictures - pictures.count), matching: .images) {
-            Label("Add screenshots", systemImage: "plus")
+        Button {
+            isTyping = false
+            show(photos: !showsPhotos)
+        } label: {
+            Label(showsPhotos ? "Hide photos" : "Add pictures", systemImage: "plus")
                 .labelStyle(.iconOnly)
                 .fontWeight(.semibold)
+                .rotationEffect(.degrees(showsPhotos ? 45 : 0))
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
-        .disabled(current != nil || !picked.isEmpty || pictures.count >= IdeaChat.mostPictures)
-        .onChange(of: picked) { _, items in if !items.isEmpty { Task { await attach(items) } } }
+        .disabled(current != nil)
+    }
+
+    /// The camera, and recent pictures, where one tap attaches or removes one. iOS draws the pictures itself,
+    /// so the app only ever gets the ones that are tapped, and doesn't need to ask for access.
+    private var photos: some View {
+        VStack(spacing: 0) {
+            Button { showsCamera = true } label: {
+                Label("Take photos", systemImage: "camera")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .contentShape(.rect)
+            }
+            .disabled(picked.count >= mostPicked)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            Color.clear
+                .frame(height: 260)
+                .overlay {
+                    PhotosPicker(selection: $picked, maxSelectionCount: max(1, mostPicked), selectionBehavior: .continuousAndOrdered,
+                                 matching: .images, photoLibrary: .shared()) { EmptyView() }
+                        .photosPickerStyle(.inline)
+                        .photosPickerDisabledCapabilities([.search, .collectionNavigation, .stagingArea, .selectionActions])
+                        .photosPickerAccessoryVisibility(.hidden, edges: .all)
+                        .ignoresSafeArea(edges: .bottom)
+                        .disabled(mostPicked == 0)
+                        .opacity(mostPicked == 0 ? 0.3 : 1)
+                }
+        }
+        .background { Color(.secondarySystemBackground).ignoresSafeArea(edges: .bottom) }
+        .clipShape(PanelShape())
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func show(photos: Bool) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { showsPhotos = photos }
     }
 
     private var attached: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(Array(pictures.enumerated()), id: \.element) { index, picture in
-                    Thumbnail(picture: picture, height: 72)
-                        .equatable()
-                        .overlay(alignment: .topTrailing) {
-                            Button { withAnimation(fade) { _ = pictures.remove(at: index) } } label: {
-                                Label("Remove screenshot \(index + 1)", systemImage: "xmark")
-                                    .labelStyle(.iconOnly)
-                                    .font(.caption2.weight(.bold))
-                                    .frame(width: 22, height: 22)
-                                    .background(.black.opacity(0.7), in: .circle)
-                                    .frame(width: 40, height: 40, alignment: .topTrailing)
-                                    .padding(4)
-                                    .contentShape(.rect)
-                            }
-                        }
-                        .transition(.opacity)
+                ForEach(Array(picked.enumerated()), id: \.element) { index, item in
+                    if let picture = ready[item] {
+                        attachment(picture, number: index + 1) { picked.removeAll { $0 == item } }
+                    } else {
+                        ProgressView().frame(width: 54, height: 72)
+                    }
                 }
-                if !picked.isEmpty { ProgressView().frame(width: 44, height: 72) }
+                ForEach(Array(taken.enumerated()), id: \.element) { index, picture in
+                    attachment(picture, number: picked.count + index + 1) { taken.remove(at: index) }
+                }
             }
         }
         .scrollIndicators(.hidden)
@@ -221,21 +276,29 @@ struct ChatView: View {
         .padding(.top, 12)
     }
 
-    private func attach(_ items: [PhotosPickerItem]) async {
-        problem = nil
-        for item in items {
-            // Shrinking takes a moment, so it doesn't happen where the screen is drawn.
+    private func attachment(_ picture: Data, number: Int, remove: @escaping () -> Void) -> some View {
+        Thumbnail(picture: picture, height: 72)
+            .equatable()
+            .overlay(alignment: .topTrailing) {
+                RemoveButton(name: "Remove picture \(number)") { withAnimation(fade, remove) }
+            }
+            .transition(.opacity)
+    }
+
+    private func load(_ items: [PhotosPickerItem]) async {
+        for item in items where ready[item] == nil {
+            // Shrinking doesn't happen where the screen is drawn.
             let data = try? await item.loadTransferable(type: Data.self)
             let picture = await Task.detached { data.flatMap(Screenshot.prepared) }.value
             withAnimation(fade) {
                 if let picture {
-                    if !pictures.contains(picture), pictures.count < IdeaChat.mostPictures { pictures.append(picture) }
-                } else {
-                    problem = "One of the pictures couldn't be read."
+                    (ready[item], problem) = (picture, nil)
+                } else if picked.contains(item) {
+                    picked.removeAll { $0 == item }
+                    problem = "That picture couldn't be read."
                 }
             }
         }
-        withAnimation(fade) { picked = [] }
     }
 
     private var trimmed: String { question.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -243,6 +306,7 @@ struct ChatView: View {
 
     private func listen() {
         isTyping = false
+        show(photos: false)
         problem = nil
         Task { if let trouble = await model.startQuestion() { problem = trouble } }
     }
@@ -265,7 +329,7 @@ struct ChatView: View {
 
     private func ask() {
         // Return also comes while an answer is being written, and then the question just stays.
-        guard current == nil, picked.isEmpty else { return }
+        guard current == nil, !isLoading else { return }
         let asked = trimmed
         question = ""
         isTyping = false
@@ -275,11 +339,12 @@ struct ChatView: View {
     /// `heard` is on screen at once, and `better` may take a moment.
     private func answer(_ heard: String, better: () async -> String) async {
         guard let mac, current == nil, !heard.isEmpty else { return }
-        let shown = pictures
-        withAnimation(fade) { (current, problem, pictures) = (IdeaChat.Turn(question: heard, answer: "", notes: [], pictures: shown), nil, []) }
+        let shown = pictures, items = picked, photos = taken
+        show(photos: false)
+        withAnimation(fade) { (current, problem, picked, taken) = (IdeaChat.Turn(question: heard, answer: "", notes: [], pictures: shown), nil, [], []) }
         var asked = heard
         do {
-            let notes = try await VaultFolder.ideaNotes()
+            let notes = try await model.vault.ideaNotes()
             asked = await better()
             let question = asked
             current = IdeaChat.Turn(question: question, answer: "", notes: [], pictures: shown)
@@ -290,6 +355,7 @@ struct ChatView: View {
             withAnimation(fade) {
                 turns.append(turn)
                 current = nil
+                ready = ready.filter { picked.contains($0.key) }
             }
         } catch {
             withAnimation(fade) {
@@ -300,7 +366,7 @@ struct ChatView: View {
             // So it doesn't have to be asked again.
             failures += 1
             if question.isEmpty { question = asked }
-            if pictures.isEmpty { pictures = shown }
+            if picked.isEmpty, taken.isEmpty { (picked, taken) = (items, photos) }
         }
     }
 
@@ -319,7 +385,7 @@ struct ChatView: View {
 }
 
 /// A picture is only unpacked again when it is another one, not with every new word of an answer.
-private struct Thumbnail: View, @MainActor Equatable {
+struct Thumbnail: View, @MainActor Equatable {
     let picture: Data
     let height: CGFloat
 
@@ -332,8 +398,35 @@ private struct Thumbnail: View, @MainActor Equatable {
                 .clipShape(.rect(cornerRadius: 12))
                 // The cut-off sides of a wide picture would cover the next one's button.
                 .allowsHitTesting(false)
-                .accessibilityLabel("Screenshot")
+                .accessibilityLabel("Picture")
         }
+    }
+}
+
+struct RemoveButton: View {
+    let name: String
+    let remove: () -> Void
+
+    var body: some View {
+        Button(action: remove) {
+            Label(name, systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(.black.opacity(0.7), in: .circle)
+                .frame(width: 40, height: 40, alignment: .topTrailing)
+                .padding(4)
+                .contentShape(.rect)
+        }
+    }
+}
+
+/// Round at the top, and open at the bottom, so the pictures reach the edge of the screen.
+private struct PanelShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
+            .path(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 200))
     }
 }
 

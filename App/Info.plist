@@ -54,6 +54,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>$(APP_NAME) takes photos that you can ask about. They only go to your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>$(APP_NAME) listens while you record so it can turn your words into a note.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

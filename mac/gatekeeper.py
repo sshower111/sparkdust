@@ -1,10 +1,14 @@
 """Stands between the iPhone and the AI on this Mac.
 
 Tailscale passes requests from your own devices to this program, which only listens on this Mac.
-It lets two things through: asking the chosen model to tidy a note, and writing up a recording with Whisper.
-Pulling, deleting or listing models is refused. Recordings are only held in memory and never saved.
+It lets three things through: asking the chosen model something, writing up a recording with Whisper,
+and keeping notes in your Obsidian vault. Pulling, deleting or listing models is refused.
+Recordings are only held in memory and never saved. Notes are only added, never changed or deleted,
+and only inside the vault's Sparkdust folder. Outside of it, the phone just learns the names of notes, to link to them.
 """
 import array
+import base64
+import binascii
 import http.client
 import io
 import json
@@ -12,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import wave
@@ -26,6 +31,110 @@ WHISPER_MODEL = os.path.expanduser("~/Library/Application Support/Sparkdust/mode
 RATE = 16_000  # Samples a second. The phone sends plain 16-bit mono sound.
 LONGEST_RECORDING = 2 * 60 * 60 * RATE * 2
 one_at_a_time = threading.Lock()
+
+# A file with nothing but the path of your vault. Without it, notes can't be kept on this Mac.
+VAULT_FILE = os.path.expanduser("~/Library/Application Support/Sparkdust/vault")
+HOME = "Sparkdust"
+
+
+class NoVault(Exception):
+    pass
+
+
+def vault():
+    try:
+        with open(VAULT_FILE, encoding="utf-8") as file:
+            path = os.path.realpath(os.path.expanduser(file.read().strip()))
+    except OSError:
+        raise NoVault
+    # An empty file would otherwise stand for the folder this program runs in.
+    if path == os.path.realpath("") or not os.path.isdir(path):
+        raise NoVault
+    return path
+
+
+def markdown_files(folder):
+    """Hidden folders such as .obsidian and .git are left out, and links are never followed."""
+    for place, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        for name in files:
+            path = os.path.join(place, name)
+            if name.lower().endswith(".md") and not name.startswith(".") and not os.path.islink(path):
+                yield path
+
+
+def names():
+    """What a new note can be filed under and linked to: names only, the newest first."""
+    root = vault()
+    home = os.path.join(root, HOME)
+    topics = []
+    if os.path.isdir(home) and not os.path.islink(home):
+        topics = sorted(entry.name for entry in os.scandir(home) if entry.is_dir(follow_symlinks=False) and not entry.name.startswith("."))
+    changed = {}
+    for path in markdown_files(root):
+        name = os.path.basename(path)[:-3]
+        try:
+            changed[name] = max(changed.get(name, 0), os.path.getmtime(path))
+        except OSError:
+            pass  # Just deleted.
+    return {"vault": os.path.basename(root), "topics": topics, "notes": sorted(changed, key=changed.get, reverse=True)[:1000]}
+
+
+def ideas():
+    """The notes in the Sparkdust folder, the newest first by name, which starts with the date."""
+    root = vault()
+    home = os.path.join(root, HOME)
+    found = [] if os.path.islink(home) else sorted(markdown_files(home), key=os.path.basename, reverse=True)
+    notes = []
+    for path in found[:2000]:
+        try:
+            if os.path.getsize(path) < 1_000_000:
+                with open(path, encoding="utf-8") as file:
+                    notes.append({"path": os.path.relpath(path, root), "markdown": file.read()})
+        except (OSError, UnicodeDecodeError):
+            pass
+    return {"ideas": notes}
+
+
+def is_plain(name):
+    """A single file or folder name that can't lead anywhere else."""
+    return isinstance(name, str) and 0 < len(name.encode()) <= 240 and name[0] not in ". " and not any(c in "/\\:" or ord(c) < 32 for c in name)
+
+
+def add(folder, name, kind, data):
+    """Adds a file under the first name that is free, and returns its path in the vault.
+
+    When the phone didn't get the answer, it sends the same note again, which must not become a second one."""
+    if not (folder == "" or is_plain(folder)) or not is_plain(name) or kind not in ("md", "jpg"):
+        raise ValueError
+    root = vault()
+    home = os.path.join(root, HOME)
+    place = os.path.join(home, folder) if folder else home
+    if os.path.islink(home) or os.path.islink(place):
+        raise ValueError  # It could lead out of the vault.
+    os.makedirs(place, exist_ok=True)
+    # Written under a hidden name first, so Obsidian and Git never see half a note.
+    handle, draft = tempfile.mkstemp(prefix=".sparkdust-", dir=place)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(draft, 0o644)
+        attempt = 1
+        while True:
+            path = os.path.join(place, f"{name}.{kind}" if attempt == 1 else f"{name} {attempt}.{kind}")
+            try:
+                os.link(draft, path)  # Unlike renaming, this never replaces a file.
+                return os.path.relpath(path, root)
+            except FileExistsError:
+                if os.path.isfile(path):
+                    with open(path, "rb") as file:
+                        if file.read() == data:
+                            return os.path.relpath(path, root)
+                attempt += 1
+    finally:
+        os.unlink(draft)
 
 
 def pieces(sound, shortest=12, longest=28):
@@ -73,8 +182,34 @@ class Gatekeeper(BaseHTTPRequestHandler):
         # Web pages can't send this type without asking first, and nobody here says yes.
         elif self.path == "/transcribe" and self.headers.get("content-type") == "audio/l16" and 0 < length <= LONGEST_RECORDING:
             self.transcribe(length)
+        elif self.path in ("/vault/names", "/vault/ideas", "/vault/add") and self.is_the_app() and 0 <= length <= LARGEST:
+            self.keep_notes(length)
         else:
             self.reply(403, b'{"error": "not allowed"}')
+
+    def is_the_app(self):
+        """Keeps web pages in a browser away from the notes. They can't send this type without asking first,
+        and a page that pretends to be this Mac still has its own address in the host."""
+        host = self.headers.get("host", "").rsplit(":", 1)[0].lower().rstrip(".")
+        return self.headers.get("content-type") == "application/json" and (host in ("localhost", "127.0.0.1") or host.endswith(".ts.net"))
+
+    def keep_notes(self, length):
+        body = self.rfile.read(length)
+        try:
+            if self.path == "/vault/names":
+                answer = names()
+            elif self.path == "/vault/ideas":
+                answer = ideas()
+            else:
+                note = json.loads(body)
+                answer = {"path": add(note["folder"], note["name"], note["type"], base64.b64decode(note["data"], validate=True))}
+            self.reply(200, json.dumps(answer).encode())
+        except NoVault:
+            self.reply(404, b'{"error": "no vault"}')
+        except (ValueError, KeyError, TypeError, binascii.Error):
+            self.reply(400, b'{"error": "not a note"}')
+        except OSError:
+            self.reply(500, b'{"error": "the vault can\'t be used"}')
 
     def tidy(self, length):
         try:

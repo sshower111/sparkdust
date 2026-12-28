@@ -147,6 +147,17 @@ struct LiveChatTests {
         #expect(missing.answer.firstMatch(of: /\d/) == nil)
     }
 
+    /// Notes that have nothing to do with it must not be named.
+    @Test func answersFromSeveralPhotosAlone() async throws {
+        let boxes = try [24, 36, 48].map { try #require(Screenshot.prepared(from: madeUpPicture(lines: ["Box", "\($0) screws"]))) }
+        for question in ["How many screws are in the boxes in total?", "Which box has the fewest screws?"] {
+            let turn = try await chat.ask(question, pictures: boxes, in: madeUpNotes)
+            print("ASK    \(question)\nANSWER \(turn.answer) | \(turn.notes.map(\.name))\n")
+            #expect(turn.answer.contains(question.contains("total") ? "108" : "24") && turn.notes.isEmpty)
+            #expect(!turn.answer.lowercased().contains("your notes"))
+        }
+    }
+
     @Test func readsALongScreenshot() async throws {
         for height in [3_000, 6_000, 12_000] {
             let page = try #require(Screenshot.prepared(from: madeUpPicture(width: 1200, height: height)))

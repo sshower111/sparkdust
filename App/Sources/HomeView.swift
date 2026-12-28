@@ -5,6 +5,8 @@ struct HomeView: View {
     private enum Page: Hashable {
         case ideas
         case note(Idea.ID)
+        /// One that isn't on this phone.
+        case noteOnMac(IdeaNote)
         case chat
     }
 
@@ -42,15 +44,19 @@ struct HomeView: View {
                     .padding(.bottom, 8)
             }
             .navigationDestination(for: Page.self) { page in
-                switch page {
-                case .ideas: ideas
-                case .chat: ChatView(openNote: open)
-                case .note(let id):
-                    // Looked up each time, so the note updates once it reaches the vault.
-                    if let idea = model.ideas.first(where: { $0.id == id }) {
-                        IdeaDetail(idea: idea, vaultName: model.vaultName, isTidying: model.tidying == id)
+                Group {
+                    switch page {
+                    case .ideas: ideas
+                    case .chat: ChatView(openNote: open)
+                    case .note(let id):
+                        // Looked up each time, so the note updates once it reaches the vault.
+                        if let idea = model.ideas.first(where: { $0.id == id }) {
+                            IdeaDetail(idea: idea, phoneVault: model.phoneVault, isTidying: model.tidying == id)
+                        }
+                    case .noteOnMac(let note): MacNote(note: note)
                     }
                 }
+                .goesBackWithSwipe()
             }
         }
         .sheet(isPresented: $showsSettings) { SettingsView() }
@@ -112,21 +118,19 @@ struct HomeView: View {
             needsVault: model.vaultName == nil,
             chooseVault: { showsSettings = true },
             open: { path.append(.note($0.id)) },
-            remove: { idea in Task { await model.remove(idea) } }
+            remove: { idea in Task { await model.remove(idea) } },
+            ask: { path.append(.chat) }
         )
         .navigationTitle("Ideas")
-        .toolbar {
-            if !model.ideas.isEmpty {
-                Button("Ask", systemImage: "text.bubble") { path.append(.chat) }
-            }
-        }
     }
 
-    /// In the app if the idea is still on this phone, and in Obsidian otherwise.
+    /// In the app if it can be, and in Obsidian otherwise.
     private func open(_ note: IdeaNote) {
         if let idea = model.ideas.first(where: { $0.notePath == note.path }) {
             path.append(.note(idea.id))
-        } else if let link = VaultFolder.link(to: note.path, in: model.vaultName) {
+        } else if model.macVault != nil {
+            path.append(.noteOnMac(note))
+        } else if let link = VaultFolder.link(to: note.path, in: model.phoneVault) {
             openURL(link)
         }
     }
@@ -141,7 +145,7 @@ struct HomeView: View {
 
 struct IdeaDetail: View {
     let idea: Idea
-    let vaultName: String?
+    let phoneVault: String?
     var isTidying = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -164,7 +168,7 @@ struct IdeaDetail: View {
                 if let tidy = idea.tidy {
                     note(tidy).transition(.opacity)
                 } else {
-                    words(idea.transcript)
+                    NoteWords(text: idea.transcript)
                 }
                 if isTidying {
                     Label { Text("Tidying up…") } icon: { ProgressView() }
@@ -173,7 +177,7 @@ struct IdeaDetail: View {
                 } else if let obsidianLink {
                     Link("Open in Obsidian", destination: obsidianLink)
                 } else {
-                    Text(idea.problem ?? "Waiting to be saved to your vault.")
+                    Text(idea.status == .saved ? "In your vault." : idea.problem ?? "Waiting to be saved to your vault.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -188,43 +192,12 @@ struct IdeaDetail: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func words(_ text: String) -> some View {
-        Text(text)
-            .font(.title3)
-            .lineSpacing(4)
-            .textSelection(.enabled)
-    }
-
-    /// Paragraphs, and lists whose lines stay clear of the numbers.
-    private func layout(of text: String) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(Array(TextBlock.blocks(of: text).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .paragraph(let text): words(text)
-                case .list(let items, let numbered):
-                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                            GridRow {
-                                Text(numbered ? "\(index + 1)." : "•")
-                                    .font(.title3.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .gridColumnAlignment(.trailing)
-                                words(item)
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private func note(_ tidy: CleanedIdea) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             Text(tidy.title)
                 .font(.title.bold())
                 .accessibilityAddTraits(.isHeader)
-            layout(of: tidy.text)
+            NoteText(text: tidy.text)
             if !tidy.actionItems.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Action items").font(.headline).accessibilityAddTraits(.isHeader)
@@ -253,6 +226,71 @@ struct IdeaDetail: View {
     }
 
     private var obsidianLink: URL? {
-        idea.notePath.flatMap { VaultFolder.link(to: $0, in: vaultName) }
+        // Obsidian on this phone doesn't have the notes that went straight to the Mac.
+        idea.isOnMac == true ? nil : idea.notePath.flatMap { VaultFolder.link(to: $0, in: phoneVault) }
+    }
+}
+
+/// Paragraphs, and lists whose lines stay clear of the numbers.
+private struct NoteText: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(TextBlock.blocks(of: text).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .paragraph(let text): NoteWords(text: text)
+                case .list(let items, let numbered):
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                            GridRow {
+                                Text(numbered ? "\(index + 1)." : "•")
+                                    .font(.title3.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .gridColumnAlignment(.trailing)
+                                NoteWords(text: item)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct NoteWords: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.title3)
+            .lineSpacing(4)
+            .textSelection(.enabled)
+    }
+}
+
+/// A note from the vault on the Mac, just for reading.
+private struct MacNote: View {
+    let note: IdeaNote
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                ForEach(Array(NotePart.parts(of: note.text).enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .title(let text): Text(text).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    case .heading(let text): Text(text).font(.headline).accessibilityAddTraits(.isHeader)
+                    case .summary(let text): NoteWords(text: text).foregroundStyle(.secondary)
+                    case .text(let text): NoteText(text: text)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+        }
+        .navigationTitle(note.day?.formatted(.dateTime.month().day()) ?? "")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

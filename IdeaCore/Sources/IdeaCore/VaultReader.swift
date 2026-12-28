@@ -31,6 +31,17 @@ public struct IdeaNote: Hashable, Sendable {
         self.text = text
     }
 
+    /// `path` starts with the app's own folder.
+    init(path: String, markdown: String) {
+        let inside = path.split(separator: "/").dropFirst()
+        self.init(
+            name: ((inside.last.map(String.init) ?? "") as NSString).deletingPathExtension,
+            topic: inside.count > 1 ? String(inside.first!) : Note.noTopic,
+            path: path,
+            text: VaultReader.withoutProperties(markdown)
+        )
+    }
+
     /// The name without its date.
     public var title: String { dated.map { String($0.title) } ?? name }
 
@@ -92,16 +103,11 @@ public struct VaultReader: Sendable {
         return found.sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(limit).compactMap { file in
             guard let markdown = try? String(contentsOf: file, encoding: .utf8) else { return nil }
             let inside = file.resolvingSymlinksInPath().pathComponents.dropFirst(home.resolvingSymlinksInPath().pathComponents.count)
-            return IdeaNote(
-                name: file.deletingPathExtension().lastPathComponent,
-                topic: inside.count > 1 ? inside.first ?? Note.noTopic : Note.noTopic,
-                path: ([Note.home] + inside).joined(separator: "/"),
-                text: Self.withoutProperties(markdown)
-            )
+            return IdeaNote(path: ([Note.home] + inside).joined(separator: "/"), markdown: markdown)
         }
     }
 
-    private static func withoutProperties(_ markdown: String) -> String {
+    fileprivate static func withoutProperties(_ markdown: String) -> String {
         let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
         guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return markdown }
         return lines[(end + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -115,10 +121,18 @@ public struct VaultReader: Sendable {
             .contentsOfDirectory(at: home, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .map(\.lastPathComponent)
-            // The writer would put a note for any other name into a new folder next to it.
-            .filter { FileName.clean($0) == $0 && $0 != Note.attachments }
-            .sorted()
-        return Array(names.prefix(topicLimit))
+        return Self.topics(among: names, limit: topicLimit)
+    }
+
+    static func topics(among folders: [String], limit: Int = 200) -> [String] {
+        // The writer would put a note for any other name into a new folder next to it.
+        Array(folders.filter { FileName.clean($0) == $0 && $0 != Note.attachments }.sorted().prefix(limit))
+    }
+
+    /// Newest first, as they come. Obsidian can't link to names with these characters.
+    static func linkable(_ names: [String], limit: Int = 500) -> [String] {
+        var seen: Set<String> = []
+        return Array(names.filter { !$0.contains { "#^[]|".contains($0) } && seen.insert($0).inserted }.prefix(limit))
     }
 
     private func notes() -> [String] {
@@ -136,14 +150,8 @@ public struct VaultReader: Sendable {
             guard file.pathExtension.lowercased() == "md",
                   let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true
             else { continue }
-            let name = file.deletingPathExtension().lastPathComponent
-            // Obsidian can't link to names with these characters.
-            if name.contains(where: { "#^[]|".contains($0) }) { continue }
-            found.append((name, values.contentModificationDate ?? .distantPast))
+            found.append((file.deletingPathExtension().lastPathComponent, values.contentModificationDate ?? .distantPast))
         }
-
-        var seen: Set<String> = []
-        let newestFirst = found.sorted { $0.changed > $1.changed }.map(\.name).filter { seen.insert($0).inserted }
-        return Array(newestFirst.prefix(noteLimit))
+        return Self.linkable(found.sorted { $0.changed > $1.changed }.map(\.name), limit: noteLimit)
     }
 }

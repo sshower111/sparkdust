@@ -42,3 +42,26 @@ public enum TextBlock: Hashable, Sendable {
         return blocks
     }
 }
+
+/// A piece of a finished note, for showing it without the Markdown marks.
+public enum NotePart: Hashable, Sendable {
+    case title(String), heading(String), summary(String), text(String)
+
+    public static func parts(of markdown: String) -> [NotePart] {
+        markdown.components(separatedBy: "\n\n").compactMap { part in
+            let part = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Pictures stay in the vault.
+            if part.isEmpty || part.hasPrefix("![[") { return nil }
+            if part.hasPrefix("# ") { return .title(plain(part.dropFirst(2))) }
+            if let marks = part.prefixMatch(of: /#{2,6}[ ]/) { return .heading(plain(part[marks.range.upperBound...])) }
+            if part.hasPrefix("> ") { return .summary(plain(part.dropFirst(2))) }
+            let text = part.replacing(/(?m)^- \[[ x]\][ ]/, with: "- ")
+            // The only item of a list.
+            return .text(plain(text.hasPrefix("- ") && !text.contains("\n") ? text.dropFirst(2) : text[...]))
+        }
+    }
+
+    private static func plain(_ text: Substring) -> String {
+        String(text).replacing(/\[\[([^\]]+)\]\]/) { $0.1 }.replacing(/\\([\\\[<])/) { $0.1 }
+    }
+}

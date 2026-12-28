@@ -1,6 +1,35 @@
 import Foundation
 import IdeaCore
 
+/// Where notes are kept: in the vault on the user's Mac, or in one on this phone.
+enum NoteVault: Sendable {
+    case onMac(MacVault), onPhone
+
+    /// The names of the folders and notes that are already there.
+    func contents() async throws -> VaultContents {
+        switch self {
+        case .onMac(let vault): try await vault.contents()
+        case .onPhone: try await VaultFolder.contents()
+        }
+    }
+
+    /// The ideas in the app's own folder, for answering questions about them.
+    func ideaNotes() async throws -> [IdeaNote] {
+        switch self {
+        case .onMac(let vault): try await vault.ideaNotes()
+        case .onPhone: try await VaultFolder.ideaNotes()
+        }
+    }
+
+    /// Returns the path of the new note, relative to the vault.
+    func write(_ note: Note) async throws -> String {
+        switch self {
+        case .onMac(let vault): try await vault.write(note)
+        case .onPhone: try await VaultFolder.write(note)
+        }
+    }
+}
+
 /// The Obsidian vault the user picked. iOS gives access through a bookmark,
 /// which keeps working after the app restarts.
 struct VaultFolder: Sendable {
@@ -31,13 +60,11 @@ struct VaultFolder: Sendable {
         try open { try VaultWriter(vault: $0).write(note) }
     }
 
-    /// The names of the folders and notes that are already there.
     @concurrent
     static func contents() async throws -> VaultContents {
         try open { try VaultReader(vault: $0).contents() }
     }
 
-    /// The ideas in the app's own folder, for answering questions about them.
     @concurrent
     static func ideaNotes() async throws -> [IdeaNote] {
         try open { try VaultReader(vault: $0).ideaNotes() }

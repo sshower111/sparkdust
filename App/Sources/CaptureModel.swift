@@ -24,7 +24,15 @@ final class CaptureModel {
     private(set) var ideas: [Idea] = []
     /// The idea that was just captured, shown as soon as recording stops.
     private(set) var finished: Idea.ID?
-    private(set) var vaultName = VaultFolder.name
+    /// The vault folder on this phone, if one was chosen.
+    private(set) var phoneVault = VaultFolder.name
+    /// The vault on the Mac, while notes are kept there.
+    private(set) var macVault = UserDefaults.standard.string(forKey: macVaultKey)
+    /// The vault that gets the notes. Nil if there is none yet.
+    var vaultName: String? { macVault ?? phoneVault }
+    var vault: NoteVault {
+        if macVault != nil, let mac { .onMac(MacVault(server: mac)) } else { .onPhone }
+    }
     /// The Mac that tidies ideas with its own AI. Without one, a Claude key does it. Without either, notes are saved as spoken.
     private(set) var mac = UserDefaults.standard.string(forKey: macKey).flatMap(OllamaCleaner.server)
     private(set) var hasKey = false
@@ -53,6 +61,9 @@ final class CaptureModel {
     private static let nothingHeard = "Nothing heard, so nothing was saved"
     private static let macKey = "macAddress"
     private static let topicsKey = "topics"
+    private static let macVaultKey = "macVault"
+    /// Set once it is decided where notes are kept, by the app or in Settings.
+    private static let placeKey = "keepsNotesOnMac"
     @ObservationIgnored private let store: IdeaStore
     @ObservationIgnored private let recorder = SpeechRecorder()
     @ObservationIgnored private let keys: any KeyStore = KeychainKeyStore()
@@ -229,7 +240,7 @@ final class CaptureModel {
     func chooseVault(_ url: URL) async {
         do {
             try VaultFolder.choose(url)
-            vaultName = VaultFolder.name
+            phoneVault = VaultFolder.name
             await saveWaitingNotes()
         } catch {
             message = error.localizedDescription
@@ -256,7 +267,32 @@ final class CaptureModel {
         }
         mac = new
         UserDefaults.standard.set(new?.absoluteString, forKey: Self.macKey)
+        keepNotes(inMacVault: nil)
+        UserDefaults.standard.removeObject(forKey: Self.placeKey)
         await saveWaitingNotes()
+    }
+
+    func keepNotes(onMac: Bool) async {
+        do {
+            guard let mac else { return }
+            keepNotes(inMacVault: onMac ? try await MacVault(server: mac).name() : nil)
+            await saveWaitingNotes()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func keepNotes(inMacVault name: String?) {
+        macVault = name
+        UserDefaults.standard.set(name, forKey: Self.macVaultKey)
+        UserDefaults.standard.set(name != nil, forKey: Self.placeKey)
+    }
+
+    /// A Mac with a vault gets the notes without being asked, so nothing has to be synced. Settings can change it back.
+    private func findMacVault() async {
+        guard let mac, UserDefaults.standard.object(forKey: Self.placeKey) == nil,
+              let name = try? await MacVault(server: mac).name(), mac == self.mac else { return }
+        keepNotes(inMacVault: name)
     }
 
     private func cleaner() throws -> any IdeaCleaner {
@@ -268,13 +304,15 @@ final class CaptureModel {
         guard !isSavingNotes else { return }
         isSavingNotes = true
         defer { isSavingNotes = false }
+        await findMacVault()
         var tried: Set<Idea.ID> = []
         // Looks again each time, so an idea finished during a slow cleanup is picked up too. Oldest first.
         while var idea = ideas.last(where: { $0.status == .waiting && !tried.contains($0.id) }) {
             tried.insert(idea.id)
             var mustWait = false
             do {
-                let vault = try await VaultFolder.contents()
+                let place = self.vault
+                let vault = try await place.contents()
                 let picture = idea.hasScreenshot == true ? await store.screenshot(for: idea.id) : nil
                 topics = vault.topics
                 UserDefaults.standard.set(topics, forKey: Self.topicsKey)
@@ -293,10 +331,12 @@ final class CaptureModel {
                 }
                 // It may have been removed in the meantime.
                 guard ideas.contains(where: { $0.id == idea.id }) else { continue }
-                idea.notePath = try await VaultFolder.write(idea.tidy.map { Note($0, of: idea, vault: vault, picture: picture) } ?? Note(plain: idea, picture: picture))
+                idea.notePath = try await place.write(idea.tidy.map { Note($0, of: idea, vault: vault, picture: picture) } ?? Note(plain: idea, picture: picture))
+                if case .onMac = place { idea.isOnMac = true }
                 idea.status = .saved
                 idea.problem = nil
             } catch {
+                if error as? CleanupFailure == .macUnreachable { mustWait = true }
                 idea.problem = error.localizedDescription
             }
             guard ideas.contains(where: { $0.id == idea.id }) else { continue }
@@ -372,7 +412,7 @@ final class CaptureModel {
 /// It only lives in memory.
 extension CaptureModel {
     private func showSample(_ screen: String) {
-        vaultName = "Ideas Vault"
+        phoneVault = "Ideas Vault"
         mac = URL(string: "http://localhost:11434")
         ideas = [
             Idea(transcript: "Gym app that times the rest between sets, and learns how long I really need after each exercise.",
@@ -385,7 +425,9 @@ extension CaptureModel {
             Idea(createdAt: .now.addingTimeInterval(-1800), transcript: "Ask why I took a screenshot, so I still know the next day.",
                  status: .saved, notePath: "Sparkdust/2026-12-28 Screenshots.md"),
             Idea(createdAt: .now.addingTimeInterval(-86400), transcript: "A map of every coffee place I liked, with one line on why.",
-                 status: .waiting, problem: "The vault folder can't be opened. Choose it again in Settings."),
+                 // The pictures in the README show the usual case.
+                 status: screen == "note" ? .saved : .waiting,
+                 problem: screen == "note" ? nil : "The vault folder can't be opened. Choose it again in Settings."),
         ]
         if screen == "ideas" {
             let more: [(String, String, String)] = [

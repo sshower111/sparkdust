@@ -34,10 +34,10 @@ struct CaptureScreen: View {
                         .frame(height: height * (isLarge ? 0.18 : 0.28))
                         .accessibilityLabel("Your screenshot")
                         .transition(.opacity)
-                    words.frame(height: height * (isLarge ? 0.36 : 0.22))
+                    words.frame(height: height * (isLarge ? 0.28 : 0.22))
                     brain.frame(height: height * (isLarge ? 0.26 : 0.32))
                 } else {
-                    words.frame(height: height * (isLarge ? 0.46 : 0.26))
+                    words.frame(height: height * (isLarge ? 0.37 : 0.26))
                     brain.frame(height: height * (isLarge ? 0.36 : 0.52))
                 }
                 Group {
@@ -56,18 +56,13 @@ struct CaptureScreen: View {
             }
             .frame(maxWidth: .infinity)
         }
+        // It floats, so nothing moves when it comes and goes.
+        .overlay(alignment: .bottom) {
+            if phase != .idle { discardButton.transition(.opacity) }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if phase != .idle {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Discard") {
-                        if transcript.text.isEmpty, screenshot == nil { discard() } else { asksToDiscard = true }
-                    }
-                    .disabled(start == nil)
-                    .confirmationDialog("Discard this idea?", isPresented: $asksToDiscard, titleVisibility: .visible) {
-                        Button("Discard", role: .destructive, action: discard)
-                    }
-                }
                 ToolbarItem(placement: .principal) {
                     if let start {
                         Text(timerInterval: start...start.addingTimeInterval(24 * 3600), countsDown: false)
@@ -78,6 +73,21 @@ struct CaptureScreen: View {
                 }
             }
         }
+    }
+
+    /// At the bottom, where the thumb is.
+    private var discardButton: some View {
+        Button {
+            if transcript.text.isEmpty, screenshot == nil { discard() } else { asksToDiscard = true }
+        } label: {
+            Text("Discard").padding(.horizontal, 12).frame(minHeight: 32)
+        }
+        .buttonStyle(.glass)
+        .disabled(start == nil)
+        .confirmationDialog("Discard this idea?", isPresented: $asksToDiscard, titleVisibility: .visible) {
+            Button("Discard", role: .destructive, action: discard)
+        }
+        .padding(.bottom, 8)
     }
 
     private var brain: some View {
