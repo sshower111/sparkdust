@@ -155,6 +155,7 @@ struct IdeaDetail: View {
     var isTidying = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(CaptureModel.self) private var model
     @State private var showsOriginal = false
     @State private var picture: UIImage?
@@ -182,10 +183,14 @@ struct IdeaDetail: View {
                 if !isTidying, let obsidianLink {
                     Link("Open in Obsidian", destination: obsidianLink).transition(.opacity)
                 } else {
-                    Text(state)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.opacity)
+                    // Large words need the line for themselves.
+                    let line = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 8))
+                    line {
+                        Text(state).contentTransition(.opacity)
+                        if isTidying { SparklingThreads().transition(.opacity) }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -201,7 +206,7 @@ struct IdeaDetail: View {
 
     private var state: String {
         // Nobody has to wait for the tidying: the words are safe on the phone.
-        if isTidying { return "Saved. Sparkling…" }
+        if isTidying { return "Saved. Sparkling" }
         return idea.status == .saved ? "In your vault." : idea.problem ?? "Waiting to be saved to your vault."
     }
 
