@@ -13,7 +13,41 @@ public struct VaultContents: Hashable, Sendable {
     }
 }
 
-/// Lists what is already in the vault. It only looks at names, never inside a note.
+/// One note from the app's own folder, with what it says.
+public struct IdeaNote: Hashable, Sendable {
+    /// Without ".md", so it starts with the date.
+    public let name: String
+    /// Empty for a note without a topic.
+    public let topic: String
+    /// Relative to the vault.
+    public let path: String
+    /// Without the properties at the top.
+    public let text: String
+
+    public init(name: String, topic: String, path: String, text: String) {
+        self.name = name
+        self.topic = topic
+        self.path = path
+        self.text = text
+    }
+
+    /// The name without its date.
+    public var title: String { dated.map { String($0.title) } ?? name }
+
+    /// Noon on the day in the name, so it is the same day everywhere. Nil if the user renamed the note.
+    public var day: Date? { dated?.day }
+
+    private var dated: (day: Date, title: Substring)? {
+        guard let match = name.wholeMatch(of: /(\d{4})-(\d{2})-(\d{2})\s+(\S.*)/) else { return nil }
+        let parts = DateComponents(year: Int(match.1), month: Int(match.2), day: Int(match.3), hour: 12)
+        let calendar = Calendar(identifier: .gregorian)
+        guard parts.isValidDate(in: calendar), let day = calendar.date(from: parts) else { return nil }
+        return (day, match.4)
+    }
+}
+
+/// Lists what is already in the vault. For tidying it only looks at names, never inside a note.
+/// Chat reads the notes in the app's own folder, and nothing outside it.
 public struct VaultReader: Sendable {
     private let vault: URL
     private let topicLimit: Int
@@ -38,6 +72,41 @@ public struct VaultReader: Sendable {
         return VaultContents(topics: try topics(), notes: notes())
     }
 
+    /// The ideas in the app's own folder, newest first by name, which starts with the date.
+    public func ideaNotes(limit: Int = 2_000) throws -> [IdeaNote] {
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: vault.path, isDirectory: &isFolder), isFolder.boolValue else {
+            throw VaultWriter.Failure.vaultMissing
+        }
+        let home = vault.appendingPathComponent(Note.home, isDirectory: true)
+        guard let files = FileManager.default.enumerator(
+            at: home, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        var found: [URL] = []
+        while found.count < scanLimit, let file = files.nextObject() as? URL {
+            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            // Links out of the folder aren't regular files, so they are left out too. Nobody speaks a megabyte.
+            guard file.pathExtension.lowercased() == "md", values?.isRegularFile == true, (values?.fileSize ?? 0) < 1_000_000 else { continue }
+            found.append(file)
+        }
+        return found.sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(limit).compactMap { file in
+            guard let markdown = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            let inside = file.resolvingSymlinksInPath().pathComponents.dropFirst(home.resolvingSymlinksInPath().pathComponents.count)
+            return IdeaNote(
+                name: file.deletingPathExtension().lastPathComponent,
+                topic: inside.count > 1 ? inside.first ?? Note.noTopic : Note.noTopic,
+                path: ([Note.home] + inside).joined(separator: "/"),
+                text: Self.withoutProperties(markdown)
+            )
+        }
+    }
+
+    private static func withoutProperties(_ markdown: String) -> String {
+        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return markdown }
+        return lines[(end + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func topics() throws -> [String] {
         let home = vault.appendingPathComponent(Note.home, isDirectory: true)
         // It only exists once the first note is written.
@@ -47,7 +116,7 @@ public struct VaultReader: Sendable {
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
             .map(\.lastPathComponent)
             // The writer would put a note for any other name into a new folder next to it.
-            .filter { FileName.clean($0) == $0 }
+            .filter { FileName.clean($0) == $0 && $0 != Note.attachments }
             .sorted()
         return Array(names.prefix(topicLimit))
     }

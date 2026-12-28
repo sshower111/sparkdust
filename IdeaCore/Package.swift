@@ -7,6 +7,8 @@ let package = Package(
     products: [.library(name: "IdeaCore", targets: ["IdeaCore"])],
     targets: [
         .target(name: "IdeaCore"),
+        // Scores the AI on made-up ideas. Not part of the app.
+        .executableTarget(name: "compare", dependencies: ["IdeaCore"], path: "Sources/Compare"),
         .testTarget(name: "IdeaCoreTests", dependencies: ["IdeaCore"]),
     ]
 )

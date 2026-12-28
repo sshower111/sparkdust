@@ -37,6 +37,20 @@ struct VaultFolder: Sendable {
         try open { try VaultReader(vault: $0).contents() }
     }
 
+    /// The ideas in the app's own folder, for answering questions about them.
+    @concurrent
+    static func ideaNotes() async throws -> [IdeaNote] {
+        try open { try VaultReader(vault: $0).ideaNotes() }
+    }
+
+    /// Opens a note in Obsidian.
+    static func link(to path: String, in vault: String?) -> URL? {
+        guard let vault else { return nil }
+        var link = URLComponents(string: "obsidian://open")
+        link?.queryItems = [URLQueryItem(name: "vault", value: vault), URLQueryItem(name: "file", value: path)]
+        return link?.url
+    }
+
     private static func open<Result>(_ work: (URL) throws -> Result) throws -> Result {
         guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { throw Failure.notChosen }
         var isStale = false

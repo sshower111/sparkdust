@@ -3,6 +3,19 @@ import Foundation
 /// Sends one request and gives back whatever came in. Tests use a fake one.
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, URLResponse)
+    /// The answer line by line, each as soon as it arrives.
+    func lines(for request: URLRequest) async throws -> (AsyncThrowingStream<Data, any Error>, URLResponse)
+}
+
+extension HTTPTransport {
+    /// All lines at once, when the whole answer has arrived.
+    public func lines(for request: URLRequest) async throws -> (AsyncThrowingStream<Data, any Error>, URLResponse) {
+        let (data, response) = try await send(request)
+        return (AsyncThrowingStream { continuation in
+            for line in data.split(separator: UInt8(ascii: "\n")) { continuation.yield(Data(line)) }
+            continuation.finish()
+        }, response)
+    }
 }
 
 /// The real network. Nothing about a request is kept on disk.
@@ -13,6 +26,30 @@ public struct NetworkTransport: HTTPTransport {
 
     public func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
         try await Self.session.data(for: request)
+    }
+
+    public func lines(for request: URLRequest) async throws -> (AsyncThrowingStream<Data, any Error>, URLResponse) {
+        let (bytes, response) = try await Self.session.bytes(for: request)
+        return (AsyncThrowingStream { continuation in
+            let reading = Task {
+                do {
+                    var line = Data()
+                    for try await byte in bytes {
+                        if byte != UInt8(ascii: "\n") {
+                            line.append(byte)
+                        } else if !line.isEmpty {
+                            continuation.yield(line)
+                            line = Data()
+                        }
+                    }
+                    if !line.isEmpty { continuation.yield(line) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in reading.cancel() }
+        }, response)
     }
 }
 
@@ -31,12 +68,12 @@ public struct ClaudeCleaner: IdeaCleaner {
         self.transport = transport
     }
 
-    public func clean(_ transcript: String, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea {
+    public func clean(_ transcript: String, screenshot: Data?, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea {
         guard !apiKey.isEmpty else { throw .noKey }
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await transport.send(request(for: transcript, vault: vault))
+            (data, response) = try await transport.send(request(for: transcript, screenshot: screenshot, vault: vault))
         } catch {
             throw .noConnection
         }
@@ -47,7 +84,7 @@ public struct ClaudeCleaner: IdeaCleaner {
 
     // MARK: - Asking
 
-    private func request(for transcript: String, vault: VaultContents) throws -> URLRequest {
+    private func request(for transcript: String, screenshot: Data?, vault: VaultContents) throws -> URLRequest {
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
         // iOS gives about 30 seconds once the user leaves the app. Giving up before that
@@ -58,15 +95,21 @@ public struct ClaudeCleaner: IdeaCleaner {
         // The API also takes "Authorization: Bearer", but URLSession reserves that header for itself.
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
 
+        let material = try Tidying.material(transcript, vault: vault)
+        // https://platform.claude.com/docs/en/build-with-claude/vision
+        let content: Any = screenshot.map { picture -> Any in [
+            ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": picture.base64EncodedString()]],
+            ["type": "text", "text": material],
+        ] as [[String: Any]] } ?? material
         let body: [String: Any] = [
             "model": model,
             // Counts the model's thinking too, so it is far more than the note needs.
             "max_tokens": 16_000,
-            "system": Tidying.instructions,
-            "messages": [["role": "user", "content": try Tidying.material(transcript, vault: vault)]],
+            "system": screenshot == nil ? Tidying.instructions : Tidying.screenshotInstructions,
+            "messages": [["role": "user", "content": content]],
             "output_config": [
                 "effort": "medium",
-                "format": ["type": "json_schema", "schema": Tidying.schema],
+                "format": ["type": "json_schema", "schema": Tidying.schema(hasScreenshot: screenshot != nil)],
             ] as [String: Any],
         ]
         // Sorted, because the API prepares each new schema once and a different order counts as new.

@@ -5,6 +5,7 @@ struct HomeView: View {
     private enum Page: Hashable {
         case ideas
         case note(Idea.ID)
+        case chat
     }
 
     @Environment(CaptureModel.self) private var model
@@ -18,7 +19,9 @@ struct HomeView: View {
                 phase: model.phase,
                 transcript: model.transcript,
                 level: model.level,
+                screenshot: model.screenshot,
                 isJustSaved: model.finished != nil,
+                notice: model.notice,
                 toggle: { Task { await model.toggle() } },
                 discard: { Task { await model.discard() } }
             )
@@ -41,6 +44,7 @@ struct HomeView: View {
             .navigationDestination(for: Page.self) { page in
                 switch page {
                 case .ideas: ideas
+                case .chat: ChatView(openNote: open)
                 case .note(let id):
                     // Looked up each time, so the note updates once it reaches the vault.
                     if let idea = model.ideas.first(where: { $0.id == id }) {
@@ -78,7 +82,14 @@ struct HomeView: View {
             model.didShowFinished()
         }
         #if DEBUG
-        .task { if UserDefaults.standard.string(forKey: "sample") == "ideas" { path = [.ideas] } }
+        .task {
+            switch UserDefaults.standard.string(forKey: "sample") {
+            case "ideas": path = [.ideas]
+            case "settings": showsSettings = true
+            case "chat", "listening": path = [.ideas, .chat]
+            default: break
+            }
+        }
         #endif
     }
 
@@ -104,6 +115,20 @@ struct HomeView: View {
             remove: { idea in Task { await model.remove(idea) } }
         )
         .navigationTitle("Ideas")
+        .toolbar {
+            if !model.ideas.isEmpty {
+                Button("Ask", systemImage: "text.bubble") { path.append(.chat) }
+            }
+        }
+    }
+
+    /// In the app if the idea is still on this phone, and in Obsidian otherwise.
+    private func open(_ note: IdeaNote) {
+        if let idea = model.ideas.first(where: { $0.notePath == note.path }) {
+            path.append(.note(idea.id))
+        } else if let link = VaultFolder.link(to: note.path, in: model.vaultName) {
+            openURL(link)
+        }
     }
 
     private var showsMessage: Binding<Bool> {
@@ -114,92 +139,28 @@ struct HomeView: View {
     }
 }
 
-struct IdeaList: View {
-    let ideas: [Idea]
-    let needsVault: Bool
-    let chooseVault: () -> Void
-    let open: (Idea) -> Void
-    let remove: (Idea) -> Void
-
-    var body: some View {
-        List {
-            // One line for the whole list, instead of the same warning on every idea.
-            if needsVault, !ideas.isEmpty {
-                Button("Choose your Obsidian vault to save these", action: chooseVault)
-                    .listRowSeparator(.hidden)
-            }
-            ForEach(IdeaDay.group(ideas)) { day in
-                Section {
-                    ForEach(day.ideas) { idea in
-                        Button { open(idea) } label: { IdeaRow(idea: idea, showsProblem: !needsVault) }
-                            .swipeActions {
-                                Button("Remove", systemImage: "trash", role: .destructive) { remove(idea) }
-                            }
-                    }
-                } header: {
-                    Text(DayName.text(for: day.id))
-                }
-            }
-        }
-        .listStyle(.plain)
-        .overlay {
-            if ideas.isEmpty {
-                ContentUnavailableView {
-                    Text("No ideas yet")
-                } description: {
-                    Text("Go back, tap the brain and say what's on your mind.")
-                } actions: {
-                    if needsVault { Button("Choose Obsidian Vault", action: chooseVault) }
-                }
-            }
-        }
-    }
-}
-
-private enum DayName {
-    static func text(for day: Date) -> String {
-        if Calendar.current.isDateInToday(day) { return String(localized: "Today") }
-        if Calendar.current.isDateInYesterday(day) { return String(localized: "Yesterday") }
-        return day.formatted(.dateTime.weekday(.wide).month().day())
-    }
-}
-
-/// Saved ideas show only their words and time. A status appears only when something is wrong.
-private struct IdeaRow: View {
-    let idea: Idea
-    let showsProblem: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(idea.tidy?.title ?? idea.transcript)
-                .font(.body)
-                .lineLimit(2)
-            Text(idea.createdAt, format: .dateTime.hour().minute())
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if showsProblem, idea.status == .waiting, let problem = idea.problem {
-                Text(problem)
-                    .font(.footnote.weight(.semibold))
-            }
-        }
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 struct IdeaDetail: View {
     let idea: Idea
     let vaultName: String?
     var isTidying = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(CaptureModel.self) private var model
     @State private var showsOriginal = false
+    @State private var picture: UIImage?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if let picture {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(.rect(cornerRadius: 12))
+                        .frame(maxHeight: 320)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel(idea.tidy?.picture ?? "Your screenshot")
+                }
                 if let tidy = idea.tidy {
                     note(tidy).transition(.opacity)
                 } else {
@@ -222,6 +183,7 @@ struct IdeaDetail: View {
             .padding(.vertical, 16)
             .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: idea.tidy)
         }
+        .task(id: idea.id) { picture = await model.picture(of: idea) }
         .navigationTitle(idea.createdAt.formatted(.dateTime.month().day().hour().minute()))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -233,12 +195,36 @@ struct IdeaDetail: View {
             .textSelection(.enabled)
     }
 
+    /// Paragraphs, and lists whose lines stay clear of the numbers.
+    private func layout(of text: String) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(TextBlock.blocks(of: text).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .paragraph(let text): words(text)
+                case .list(let items, let numbered):
+                    Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                            GridRow {
+                                Text(numbered ? "\(index + 1)." : "•")
+                                    .font(.title3.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .gridColumnAlignment(.trailing)
+                                words(item)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func note(_ tidy: CleanedIdea) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             Text(tidy.title)
                 .font(.title.bold())
                 .accessibilityAddTraits(.isHeader)
-            words(tidy.text)
+            layout(of: tidy.text)
             if !tidy.actionItems.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Action items").font(.headline).accessibilityAddTraits(.isHeader)
@@ -248,38 +234,25 @@ struct IdeaDetail: View {
                     }
                 }
             }
-            DisclosureGroup("What you said", isExpanded: $showsOriginal) {
-                Text(idea.transcript)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 8)
-            }
-            .tint(.secondary)
+            // Only for comparing while testing. A released app shows just the note.
+            #if DEBUG
+            if idea.hasWords { original }
+            #endif
         }
     }
 
+    private var original: some View {
+        DisclosureGroup("What you said", isExpanded: $showsOriginal) {
+            Text(idea.heardOnPhone.map { "Your Mac heard:\n\(idea.transcript)\n\nYour iPhone heard:\n\($0)" } ?? idea.transcript)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+        }
+        .tint(.secondary)
+    }
+
     private var obsidianLink: URL? {
-        guard let vaultName, let path = idea.notePath else { return nil }
-        var link = URLComponents(string: "obsidian://open")
-        link?.queryItems = [URLQueryItem(name: "vault", value: vaultName), URLQueryItem(name: "file", value: path)]
-        return link?.url
-    }
-}
-
-#Preview("Ideas") {
-    NavigationStack {
-        IdeaList(ideas: [
-            Idea(transcript: "Gym app that times the rest between sets.", status: .saved, notePath: "Sparkdust/2026-12-28 Gym app.md"),
-            Idea(createdAt: .now.addingTimeInterval(-86400), transcript: "Say why I took a screenshot, so I still know the next day.",
-                 status: .waiting, problem: "The vault folder can't be opened. Choose it again in Settings."),
-        ], needsVault: false, chooseVault: {}, open: { _ in }, remove: { _ in })
-        .navigationTitle("Ideas")
-    }
-}
-
-#Preview("Empty") {
-    NavigationStack {
-        IdeaList(ideas: [], needsVault: true, chooseVault: {}, open: { _ in }, remove: { _ in }).navigationTitle("Ideas")
+        idea.notePath.flatMap { VaultFolder.link(to: $0, in: vaultName) }
     }
 }

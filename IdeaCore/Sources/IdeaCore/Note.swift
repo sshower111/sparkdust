@@ -6,23 +6,30 @@ public struct Note: Hashable, Sendable {
     public var topic: String
     public var body: String
     public var date: Date
+    /// A JPEG shown at the top of the note.
+    public var picture: Data?
 
     /// Everything the app writes goes into this folder of the vault. Tidied notes are in a topic folder inside it.
     public static let home = appName
     /// Stands for a note that has no topic yet. It sits directly in the app's folder.
     public static let noTopic = ""
 
-    public init(title: String, topic: String, body: String, date: Date) {
+    /// Where the pictures go, next to the topics.
+    static let attachments = "Attachments"
+
+    public init(title: String, topic: String, body: String, date: Date, picture: Data? = nil) {
         self.title = title
         self.topic = topic
         self.body = body
         self.date = date
+        self.picture = picture
     }
 
     /// The plain version of an idea: the words as spoken, titled by how they start.
-    public init(plain idea: Idea) {
+    public init(plain idea: Idea, picture: Data? = nil) {
         let body = idea.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(title: Self.title(from: body), topic: Self.noTopic, body: body, date: idea.createdAt)
+        let title = body.isEmpty && picture != nil ? "Screenshot" : Self.title(from: body)
+        self.init(title: title, topic: Self.noTopic, body: body, date: idea.createdAt, picture: picture)
     }
 
     /// The first sentence, cut at a word boundary so it works as a file name.
@@ -42,7 +49,8 @@ public struct Note: Hashable, Sendable {
         return title.isEmpty ? "Untitled idea" : title
     }
 
-    public func markdown(timeZone: TimeZone = .current) -> String {
+    /// `pictureName` is the picture's file name in the vault, once it has one.
+    public func markdown(timeZone: TimeZone = .current, pictureName: String? = nil) -> String {
         """
         ---
         date: \(DayStamp.string(from: date, timeZone: timeZone))\(topic == Self.noTopic ? "" : "\ntopic: \(Self.quoted(topic))")
@@ -51,7 +59,7 @@ public struct Note: Hashable, Sendable {
 
         # \(title)
 
-        \(body)
+        \([pictureName.map { "![[\($0)]]" }, body.isEmpty ? nil : body].compactMap(\.self).joined(separator: "\n\n"))
 
         """
     }

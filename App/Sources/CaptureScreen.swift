@@ -7,8 +7,12 @@ struct CaptureScreen: View {
     let phase: CaptureModel.Phase
     let transcript: Transcript
     let level: Double
+    /// The picture the idea is about, if there is one.
+    var screenshot: UIImage?
     /// An idea was just stored, and its note is about to open.
     var isJustSaved = false
+    /// Takes the place of the hint for a moment.
+    var notice: String?
     let toggle: () -> Void
     let discard: () -> Void
 
@@ -20,15 +24,35 @@ struct CaptureScreen: View {
     var body: some View {
         GeometryReader { screen in
             let isLarge = textSize.isAccessibilitySize
+            let height = screen.size.height
             VStack(spacing: 0) {
-                words.frame(height: screen.size.height * (isLarge ? 0.46 : 0.26))
-                brain.frame(height: screen.size.height * (isLarge ? 0.36 : 0.52))
-                Text(hint)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 8)
-                    .accessibilityHidden(true)
+                if let screenshot, phase != .idle {
+                    Image(uiImage: screenshot)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(.rect(cornerRadius: 12))
+                        .frame(height: height * (isLarge ? 0.18 : 0.28))
+                        .accessibilityLabel("Your screenshot")
+                        .transition(.opacity)
+                    words.frame(height: height * (isLarge ? 0.36 : 0.22))
+                    brain.frame(height: height * (isLarge ? 0.26 : 0.32))
+                } else {
+                    words.frame(height: height * (isLarge ? 0.46 : 0.26))
+                    brain.frame(height: height * (isLarge ? 0.36 : 0.52))
+                }
+                Group {
+                    if let notice, phase == .idle {
+                        Text(notice).fontWeight(.semibold)
+                    } else {
+                        Text(hint).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.subheadline)
+                .transition(.opacity)
+                .animation(.smooth(duration: 0.4), value: notice)
+                .multilineTextAlignment(.center)
+                .padding(.top, 8)
+                .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity)
         }
@@ -37,7 +61,7 @@ struct CaptureScreen: View {
             if phase != .idle {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Discard") {
-                        if transcript.text.isEmpty { discard() } else { asksToDiscard = true }
+                        if transcript.text.isEmpty, screenshot == nil { discard() } else { asksToDiscard = true }
                     }
                     .disabled(start == nil)
                     .confirmationDialog("Discard this idea?", isPresented: $asksToDiscard, titleVisibility: .visible) {
@@ -73,6 +97,7 @@ struct CaptureScreen: View {
         .onChange(of: isSpinning) { _, isSpinning in if !isSpinning { spin.letGo() } }
         .disabled(phase == .preparing || phase == .finishing)
         .accessibilityLabel(start == nil ? "Record an idea" : "Stop and save")
+        .sensoryFeedback(trigger: notice) { _, now in now == nil ? nil : .warning }
         .sensoryFeedback(trigger: start != nil) { _, now in now ? .start : .stop }
     }
 
@@ -81,11 +106,8 @@ struct CaptureScreen: View {
             Color.clear
         } else {
             ScrollView {
-                // Words the engine is still deciding on are lighter until they settle.
-                Text("\(Text(transcript.settled)) \(Text(transcript.guess).foregroundStyle(.secondary))")
+                LiveWordsView(transcript: transcript)
                     .font(.title2)
-                    .lineSpacing(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
             }
@@ -107,7 +129,7 @@ struct CaptureScreen: View {
         switch phase {
         case .idle: isJustSaved ? "Idea saved" : "Tap to record"
         case .preparing: "Getting ready…"
-        case .recording: "Tap to stop"
+        case .recording: screenshot == nil || !transcript.text.isEmpty ? "Tap to stop" : "Say why it matters"
         case .finishing: "Saving…"
         }
     }

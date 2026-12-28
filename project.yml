@@ -27,6 +27,13 @@ targets:
         # The brain glows, which only works on black.
         UIUserInterfaceStyle: Dark
         UIBackgroundModes: [audio]
+        # Puts the app in the share sheet for screenshots.
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Picture
+            LSItemContentTypes: [public.image]
+            LSHandlerRank: Alternate
+            CFBundleTypeRole: Viewer
         # Lets the app reach a Mac at home by its .local name, or through Tailscale, which encrypts everything itself.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

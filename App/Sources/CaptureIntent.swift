@@ -14,6 +14,24 @@ struct CaptureIdeaIntent: AppIntent {
     }
 }
 
+/// For Back Tap or the share sheet: a shortcut takes a screenshot and hands it over.
+struct CaptureScreenshotIntent: AppIntent {
+    static let title: LocalizedStringResource = "Capture Screenshot"
+    static let description = IntentDescription("Opens the app with a screenshot and starts recording, so you can say why it matters.")
+    static let supportedModes: IntentModes = .foreground(.immediate)
+
+    @Parameter(title: "Screenshot", supportedContentTypes: [.image])
+    var screenshot: IntentFile
+
+    static var parameterSummary: some ParameterSummary { Summary("Say why \(\.$screenshot) matters") }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        await CaptureModel.shared.capture(screenshot: screenshot.data)
+        return .result()
+    }
+}
+
 struct IdeaCaptureShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(

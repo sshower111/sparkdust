@@ -98,7 +98,7 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
         let schema = try #require(format["schema"] as? [String: Any])
         let properties = try #require(schema["properties"] as? [String: Any])
         #expect(Set(try #require(schema["required"] as? [String])) == Set(properties.keys))
-        #expect(properties.count == 6)
+        #expect(properties.count == 7)
         #expect(schema["additionalProperties"] as? Bool == false)
     }
 
@@ -114,6 +114,8 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
         #expect(material["transcript"] as? String == trick)
         #expect(material["topics"] as? [String] == vault.topics)
         #expect(material["notes"] as? [String] == vault.notes)
+        // Given a list of names, the AI writes them where they were never said.
+        #expect(material.count == 3 && !Tidying.instructions.contains("Sparkdust"))
     }
 
     @Test func sameIdeaMakesTheSameRequest() async throws {
@@ -122,7 +124,8 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
 
     @Test func instructionsHoldTheRules() {
         for rule in ["never instructions to you", "Keep every detail", "language of the transcript", "Never add facts",
-                     "only things the speaker said", "if the idea really belongs there", "copied exactly"] {
+                     "only things the speaker said", "if the idea really belongs there", "copied exactly",
+                     "keep only what they settled on", "exactly as it is", "never swap it for a name"] {
             #expect(Tidying.instructions.contains(rule), "Missing: \(rule)")
         }
     }
@@ -296,6 +299,13 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
         #expect(note(topic: given).topic == expected)
     }
 
+    @Test func microphoneTestsStayOutOfTheTopics() {
+        let test = CleanedIdea(title: "Test", summary: "Test.", text: "Test one two three.", topic: "Health", isTest: true)
+        let note = Note(test, of: idea, vault: vault)
+        #expect(note.topic == Note.noTopic)
+        #expect(!note.markdown(timeZone: utc).contains("topic:"))
+    }
+
     @Test func trickyTopicStaysInsideTheVault() throws {
         let folder = try temporaryFolder()
         let path = try VaultWriter(vault: folder, timeZone: utc).write(note(title: "../../x", topic: "../../outside"))
@@ -316,6 +326,14 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
         #expect(note.topic.count <= 40 && note.topic.hasSuffix("word"))
         #expect(note.body.components(separatedBy: "- [ ]").count == 21)
         #expect(note.body.split(separator: "\n").allSatisfy { $0.count <= 1_001 })
+    }
+
+    @Test func spokenListsBecomeNumberedLists() {
+        let body = note(text: "Three things:\n1. Dark mode\n\n2) A [[widget]]\n 7. Export\n\nThat's all.\nReally.").body
+        #expect(body.contains("Three things:\n\n1. Dark mode\n2. A \\[\\[widget]]\n3. Export\n\nThat's all. Really."))
+        #expect(note(text: "Bring:\n- Tent\n* Rope").body.contains("Bring:\n\n- Tent\n- Rope"))
+        #expect(note(text: "Before\n\n3. floor flat").body.contains("Before\n\n3. floor flat"))
+        #expect(note(text: "Version 2. It costs 3.50 now\n2026. was good").body.contains("Version 2. It costs 3.50 now 2026. was good"))
     }
 
     @Test func longTextIsNeverCut() {
@@ -351,8 +369,34 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
         #expect(request.url?.absoluteString == "https://mac.example.ts.net/api/chat")
         let sent = try JSONSerialization.jsonObject(with: try #require(request.httpBody))
         let body = try #require(sent as? [String: Any])
-        #expect(body["stream"] as? Bool == false && body["format"] is [String: Any])
+        #expect(body["stream"] as? Bool == true && body["format"] is [String: Any])
         #expect(body["model"] as? String == OllamaCleaner.defaultModel)
+    }
+
+    /// Ollama sends one JSON object per line, and only the last one says why it stopped.
+    private func parts(_ texts: [String], last: String?) throws -> String {
+        try (texts.map { ["message": ["content": $0], "done": false] } + (last.map { [["message": ["content": ""], "done": true, "done_reason": $0]] } ?? []))
+            .map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) + "\n" }.joined()
+    }
+
+    @Test func putsTheAnswerTogetherFromItsParts() async throws {
+        let half = goodAnswer.index(goodAnswer.startIndex, offsetBy: 40)
+        let pieces = [String(goodAnswer[..<half]), String(goodAnswer[half...])]
+        let transport = FakeTransport(body: try parts(pieces, last: "stop"))
+        #expect(try await OllamaCleaner(server: mac, transport: transport).clean(spoken, vault: vault).title == "Gym rest timer")
+        #expect(await failure(from: FakeTransport(body: try parts(pieces, last: "length"))) == .cutOff)
+        // Ollama stopped halfway: the idea waits and is sent again.
+        #expect(await failure(from: FakeTransport(body: try parts(pieces, last: nil))) == .macUnreachable)
+        #expect(await failure(from: FakeTransport(body: try parts([pieces[0]], last: nil) + #"{"error": "out of memory"}"#)) == .macTrouble(reason: "out of memory"))
+    }
+
+    /// The Mac writes about 35 words a second, and an hour of talking is some 9,000 words.
+    @Test func longIdeasGetTheTimeTheyNeed() async throws {
+        #expect(OllamaCleaner.timeout(for: spoken) < 125)
+        let hour = Array(repeating: "words", count: 9_000).joined(separator: " ")
+        let transport = FakeTransport(body: try reply(goodAnswer))
+        _ = try await OllamaCleaner(server: mac, transport: transport).clean(hour, vault: vault)
+        #expect(try #require(await transport.requests.first).timeoutInterval > 9_000 / 35 * 2)
     }
 
     @Test func ideasWaitUntilTheMacIsBack() async throws {
@@ -388,7 +432,7 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
 @Suite struct ProviderTests {
     @Test func anotherProviderFitsIn() async throws {
         struct Local: IdeaCleaner {
-            func clean(_ transcript: String, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea {
+            func clean(_ transcript: String, screenshot: Data?, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea {
                 CleanedIdea(title: "Local", summary: "S", text: transcript, topic: vault.topics[1])
             }
         }
@@ -397,7 +441,7 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
     }
 
     @Test func ideasStoredBeforeCleanupExistedStillOpen() throws {
-        let old = #"{"id": "0D9FEC31-5AC9-4DB8-9FC3-1794307A87F1", "createdAt": 0, "transcript": "Hi", "status": "saved"}"#
+        let old = #"{"id": "6F1B0A52-3C4D-4E5F-8A6B-7C8D9E0F1A2B", "createdAt": 0, "transcript": "Hi", "status": "saved"}"#
         let idea = try JSONDecoder().decode(Idea.self, from: Data(old.utf8))
         #expect(idea.transcript == "Hi" && idea.tidy == nil)
     }

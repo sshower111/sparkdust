@@ -2,16 +2,19 @@ import Foundation
 
 extension Note {
     /// The tidy version of an idea. The original words stay in the app, where they can be compared.
-    public init(_ cleaned: CleanedIdea, of idea: Idea, vault: VaultContents) {
+    public init(_ cleaned: CleanedIdea, of idea: Idea, vault: VaultContents, picture: Data? = nil) {
         var parts: [String] = []
 
-        let paragraphs = cleaned.text.components(separatedBy: "\n\n")
-            .map { Self.plainLine($0, limit: .max) }.filter { !$0.isEmpty }
+        let paragraphs = Self.paragraphs(of: cleaned.text)
         let summary = Self.plainLine(cleaned.summary, limit: 500)
         // A short idea is its own summary.
         if !summary.isEmpty, paragraphs != [summary] { parts.append("> \(summary)") }
         // Without a usable text, the words as spoken are better than none.
         parts += paragraphs.isEmpty ? [idea.transcript.trimmingCharacters(in: .whitespacesAndNewlines)] : paragraphs
+
+        let seen = Self.plainLine(cleaned.picture ?? "", limit: 600)
+        // Without spoken words, the text is already about the picture.
+        if picture != nil, idea.hasWords, !seen.isEmpty { parts.append("## In the screenshot\n\n" + seen) }
 
         let actions = cleaned.actionItems.map { Self.plainLine($0, limit: 200) }.filter { !$0.isEmpty }
         if !actions.isEmpty {
@@ -25,16 +28,30 @@ extension Note {
 
         self.init(
             title: Self.safeName(cleaned.title, limit: 60) ?? Self.title(from: idea.transcript.trimmingCharacters(in: .whitespacesAndNewlines)),
-            topic: Self.topic(cleaned.topic, existing: vault.topics),
+            // A microphone test is kept, but it shouldn't clutter a real topic.
+            topic: cleaned.isTest == true ? Self.noTopic : Self.topic(cleaned.topic, existing: vault.topics),
             body: parts.joined(separator: "\n\n"),
-            date: idea.createdAt
+            date: idea.createdAt,
+            picture: picture
         )
+    }
+
+    /// Each paragraph or list as Markdown.
+    private static func paragraphs(of text: String) -> [String] {
+        TextBlock.blocks(of: text).map { block in
+            switch block {
+            case .paragraph(let text): plainLine(text, limit: .max)
+            case .list(let items, let numbered):
+                items.enumerated().map { (numbered ? "\($0.offset + 1). " : "- ") + plainLine($0.element, limit: .max) }.joined(separator: "\n")
+            }
+        }.filter { !$0.isEmpty }
     }
 
     /// An existing folder keeps its own spelling, so "gym" doesn't end up next to "Gym".
     private static func topic(_ name: String, existing: [String]) -> String {
         if let match = known([name], in: existing).first { return match }
-        guard let new = safeName(name, limit: 40) else { return noTopic }
+        // The folder for pictures isn't a topic.
+        guard let new = safeName(name, limit: 40), new.caseInsensitiveCompare(attachments) != .orderedSame else { return noTopic }
         return known([new], in: existing).first ?? new
     }
 

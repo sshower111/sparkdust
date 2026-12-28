@@ -9,7 +9,7 @@ enum SpokenLanguage {
 }
 
 /// Listens to the microphone and turns speech into text, all on the phone.
-/// Audio is never written to disk.
+/// Audio is only written to disk when it is asked for.
 @MainActor
 final class SpeechRecorder {
     enum Failure: LocalizedError {
@@ -49,7 +49,9 @@ final class SpeechRecorder {
         try await Listener.make(for: SpokenLanguage.locale).installModelIfNeeded()
     }
 
-    func start() async throws {
+    /// The engine listens out for `likelyWords`, such as names it wouldn't expect.
+    /// The sound is also kept in the file at `recording`, if there is one.
+    func start(likelyWords: [String], recording: URL?) async throws {
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure.microphoneDenied }
         let listener = try await Listener.make(for: SpokenLanguage.locale)
         try await listener.installModelIfNeeded()
@@ -69,7 +71,7 @@ final class SpeechRecorder {
         // so the first words aren't lost.
         transcription = Task { [weak self] in
             do {
-                try await Self.transcribe(chunks, with: listener) { [weak self] words, isFinal in
+                try await Self.transcribe(chunks, with: listener, likelyWords: likelyWords, recording: recording) { [weak self] words, isFinal in
                     guard let self else { return }
                     transcript.add(words, isFinal: isFinal)
                     onChange?(transcript)
@@ -154,18 +156,26 @@ final class SpeechRecorder {
     private nonisolated static func transcribe(
         _ chunks: AsyncStream<AudioChunk>,
         with listener: Listener,
+        likelyWords: [String],
+        recording: URL?,
         report: @escaping @MainActor @Sendable (String, Bool) -> Void
     ) async throws {
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [listener.module]) else {
             throw Failure.languageUnavailable
         }
         let analyzer = SpeechAnalyzer(modules: [listener.module])
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = likelyWords
+        // Only a hint: without it the words still come through.
+        try? await analyzer.setContext(context)
         let (inputs, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
         let reading = Task { try await listener.readResults(report) }
+        let writer = recording.map(RecordingWriter.init)
         do {
             try await analyzer.start(inputSequence: inputs)
             let converter = AudioConverter(output: format)
             for await chunk in chunks {
+                writer?.add(chunk.buffer)
                 feed.yield(AnalyzerInput(buffer: try converter.convert(chunk.buffer)))
             }
             feed.finish()
@@ -252,36 +262,5 @@ private struct AudioChunk: @unchecked Sendable {
         for index in 0..<Int(buffer.frameLength) { sum += samples[index * buffer.stride] * samples[index * buffer.stride] }
         let decibels = 10 * log10(Double(sum) / Double(buffer.frameLength) + 1e-10)
         return min(max((decibels + 50) / 35, 0), 1)
-    }
-}
-
-/// Converts microphone audio to the format the speech engine wants.
-private final class AudioConverter {
-    private let output: AVAudioFormat
-    private var converter: AVAudioConverter?
-
-    init(output: AVAudioFormat) { self.output = output }
-
-    func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
-        guard buffer.format != output else { return buffer }
-        // The microphone can change mid-recording, for example when headphones connect.
-        if converter?.inputFormat != buffer.format {
-            converter = AVAudioConverter(from: buffer.format, to: output)
-            converter?.primeMethod = .none
-        }
-        let ratio = output.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 1
-        guard let converter, let result = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity) else {
-            throw SpeechRecorder.Failure.noMicrophone
-        }
-        nonisolated(unsafe) var pending: AVAudioPCMBuffer? = buffer
-        var failure: NSError?
-        converter.convert(to: result, error: &failure) { _, status in
-            defer { pending = nil }
-            status.pointee = pending == nil ? .noDataNow : .haveData
-            return pending
-        }
-        if let failure { throw failure }
-        return result
     }
 }

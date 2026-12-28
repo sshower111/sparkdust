@@ -39,7 +39,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Tidy up with your Mac")
                 } footer: {
-                    Text("Free and private. The AI on your Mac adds a title, summary, action items, topic and links. When the Mac can't be reached, ideas wait here.")
+                    Text("Free and private. Your Mac writes down what you said and deletes the recording. Its AI then adds a title, summary, action items, topic and links. When the Mac can't be reached, ideas wait here.")
                 }
 
                 Section {
@@ -63,7 +63,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    ShortcutsLink()
+                    ShortcutsLink().shortcutsLinkStyle(.dark)
                 } header: {
                     Text("Action Button")
                 } footer: {

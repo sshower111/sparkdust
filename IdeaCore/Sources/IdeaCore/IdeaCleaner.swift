@@ -3,7 +3,14 @@ import Foundation
 /// Something that turns a raw transcript into a tidy note: a model on the user's own Mac, or Claude.
 /// Another one can be added without the app noticing.
 public protocol IdeaCleaner: Sendable {
-    func clean(_ transcript: String, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea
+    /// The screenshot is a JPEG the idea is about, if there is one.
+    func clean(_ transcript: String, screenshot: Data?, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea
+}
+
+extension IdeaCleaner {
+    public func clean(_ transcript: String, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea {
+        try await clean(transcript, screenshot: nil, vault: vault)
+    }
 }
 
 /// What a cleaner made of an idea. It comes from a model, so nothing in it is
@@ -19,6 +26,10 @@ public struct CleanedIdea: Codable, Hashable, Sendable {
     public var topic: String
     /// Names of existing notes about the same thing.
     public var relatedNotes: [String]
+    /// Only a try-out of the microphone, like "test one two three". Missing in ideas stored by older versions.
+    public var isTest: Bool?
+    /// What the AI saw in the screenshot, kept apart from what the person said.
+    public var picture: String?
 
     public init(
         title: String,
@@ -26,7 +37,9 @@ public struct CleanedIdea: Codable, Hashable, Sendable {
         text: String,
         actionItems: [String] = [],
         topic: String,
-        relatedNotes: [String] = []
+        relatedNotes: [String] = [],
+        isTest: Bool? = nil,
+        picture: String? = nil
     ) {
         self.title = title
         self.summary = summary
@@ -34,6 +47,8 @@ public struct CleanedIdea: Codable, Hashable, Sendable {
         self.actionItems = actionItems
         self.topic = topic
         self.relatedNotes = relatedNotes
+        self.isTest = isTest
+        self.picture = picture
     }
 }
 

@@ -25,15 +25,26 @@ public struct VaultWriter: Sendable {
             throw Failure.vaultMissing
         }
 
-        let place = note.topic == Note.noTopic ? Note.home : "\(Note.home)/\(FileName.clean(note.topic))"
+        let name = note.fileName(timeZone: timeZone)
+        let picture = try note.picture.map { try add($0, to: "\(Note.home)/\(Note.attachments)", as: name, type: "jpg") }
+        do {
+            let markdown = note.markdown(timeZone: timeZone, pictureName: picture.map { ($0 as NSString).lastPathComponent })
+            let place = note.topic == Note.noTopic ? Note.home : "\(Note.home)/\(FileName.clean(note.topic))"
+            return try add(Data(markdown.utf8), to: place, as: name, type: "md")
+        } catch {
+            // The next try brings its own copy.
+            if let picture { try? FileManager.default.removeItem(at: vault.appendingPathComponent(picture)) }
+            throw error
+        }
+    }
+
+    /// Adds a file under the first name that is free, and returns its path relative to the vault.
+    private func add(_ data: Data, to place: String, as base: String, type: String) throws -> String {
         let folder = vault.appendingPathComponent(place, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
-        let data = Data(note.markdown(timeZone: timeZone).utf8)
-        let base = note.fileName(timeZone: timeZone)
         var attempt = 1
         while true {
-            let name = attempt == 1 ? "\(base).md" : "\(base) \(attempt).md"
+            let name = attempt == 1 ? "\(base).\(type)" : "\(base) \(attempt).\(type)"
             do {
                 try coordinatedWrite(data, to: folder.appendingPathComponent(name))
                 return "\(place)/\(name)"
