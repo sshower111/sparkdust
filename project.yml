@@ -1,0 +1,63 @@
+# XcodeGen turns this file into IdeaCapture.xcodeproj. Run `xcodegen` after changing it.
+name: IdeaCapture
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  IdeaCore:
+    path: IdeaCore
+targets:
+  IdeaCapture:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - App/Resources
+    dependencies:
+      - package: IdeaCore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: $(APP_NAME)
+        CFBundleName: $(APP_NAME)
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        # The brain glows, which only works on black.
+        UIUserInterfaceStyle: Dark
+        UIBackgroundModes: [audio]
+        # Lets the app reach a Mac at home by its .local name, or through Tailscale, which encrypts everything itself.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+        # Lets the brain move at the full 120 frames a second.
+        CADisableMinimumFrameDurationOnPhone: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSMicrophoneUsageDescription: $(APP_NAME) listens while you record so it can turn your words into a note.
+        NSSpeechRecognitionUsageDescription: $(APP_NAME) turns your speech into text on this iPhone.
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        # What people see. To rename the app, change it here and in IdeaCore's AppName.swift.
+        APP_NAME: Sparkdust
+        # Never change this one: iOS would treat it as a new app without the ideas and the vault.
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ideacapture.IdeaCapture
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+schemes:
+  IdeaCapture:
+    build:
+      targets:
+        IdeaCapture: all
+    test:
+      targets:
+        - package: IdeaCore/IdeaCoreTests

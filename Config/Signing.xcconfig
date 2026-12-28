@@ -1,0 +1,3 @@
+// Your own team goes in Config/Local.xcconfig, which is not part of the public project:
+// DEVELOPMENT_TEAM = ABCDE12345
+#include? "Local.xcconfig"
