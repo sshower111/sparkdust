@@ -5,9 +5,13 @@ import Foundation
 public protocol IdeaCleaner: Sendable {
     /// The screenshot is a JPEG the idea is about, if there is one.
     func clean(_ transcript: String, screenshot: Data?, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea
+    /// Called when an idea is on its way, so nobody waits for what can be done before it arrives.
+    func getReady() async
 }
 
 extension IdeaCleaner {
+    public func getReady() async {}
+
     public func clean(_ transcript: String, vault: VaultContents) async throws(CleanupFailure) -> CleanedIdea {
         try await clean(transcript, screenshot: nil, vault: vault)
     }
@@ -96,7 +100,7 @@ public enum CleanupFailure: LocalizedError, Hashable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .noKey:
-            "To tidy up ideas, add your Claude API key in Settings."
+            "To make ideas sparkle, add your Claude API key in Settings."
         case .keyRefused:
             "Claude didn't accept the API key. Check it in Settings, or make a new one at platform.claude.com."
         case .billing:
@@ -106,7 +110,7 @@ public enum CleanupFailure: LocalizedError, Hashable, Sendable {
                 ? "Claude didn't accept the request. Check your account at platform.claude.com."
                 : "Claude didn't accept the request. It said: \(reason)"
         case .refused:
-            "The AI declined to tidy up this idea, and asking again is unlikely to help. You can edit the note yourself."
+            "The AI declined to make this idea sparkle, and asking again is unlikely to help. You can edit the note yourself."
         case .noConnection:
             "Claude couldn't be reached. Check the internet connection and try again later."
         case .rateLimited:
@@ -118,7 +122,7 @@ public enum CleanupFailure: LocalizedError, Hashable, Sendable {
         case .unreadable:
             "The AI's answer couldn't be read. Try again later."
         case .macUnreachable:
-            "Your Mac can't be reached. This idea will be tidied when it's back."
+            "Your Mac can't be reached. This idea will sparkle when it's back."
         case .macTrouble(let reason):
             reason.isEmpty ? "The AI on your Mac isn't working. Check Ollama there."
                 : "The AI on your Mac isn't working. It said: \(reason)"

@@ -98,22 +98,10 @@ struct IdeaList: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !ideas.isEmpty, !isSearching { askButton.transition(.opacity) }
+            if !ideas.isEmpty, !isSearching {
+                FloatingButton(title: "Ask", symbol: "text.bubble", action: ask).transition(.opacity)
+            }
         }
-    }
-
-    /// Floats at the bottom, where the thumb is.
-    private var askButton: some View {
-        Button(action: ask) {
-            Label("Ask", systemImage: "text.bubble")
-                .labelStyle(.iconOnly)
-                .font(.system(size: 22))
-                .frame(width: 44, height: 44)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .padding(.trailing, 20)
-        .padding(.bottom, 8)
     }
 
     private var searchField: some View {

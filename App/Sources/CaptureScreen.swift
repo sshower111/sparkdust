@@ -2,7 +2,7 @@ import IdeaCore
 import SwiftUI
 
 /// The brain in the middle is the whole app: tap it to record, and tap it again to stop and save.
-/// Swiping spins it, just for fun.
+/// Swiping the brain spins it, just for fun. Swiping next to it opens the ideas.
 struct CaptureScreen: View {
     let phase: CaptureModel.Phase
     let transcript: Transcript
@@ -15,10 +15,12 @@ struct CaptureScreen: View {
     var notice: String?
     let toggle: () -> Void
     let discard: () -> Void
+    let openIdeas: () -> Void
 
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var asksToDiscard = false
     @State private var spin = BrainSpin()
+    @State private var brainSize = CGSize.zero
     @GestureState private var isSpinning = false
 
     var body: some View {
@@ -54,7 +56,9 @@ struct CaptureScreen: View {
                 .padding(.top, 8)
                 .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 12).onEnded(openIdeas(after:)))
         }
         // It floats, so nothing moves when it comes and goes.
         .overlay(alignment: .bottom) {
@@ -62,15 +66,17 @@ struct CaptureScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if phase != .idle {
-                ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .principal) {
+                Group {
                     if let start {
-                        Text(timerInterval: start...start.addingTimeInterval(24 * 3600), countsDown: false)
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        Text(timerInterval: start...start.addingTimeInterval(24 * 3600), countsDown: false).monospacedDigit()
+                    } else {
+                        // Keeps the bar's place, so the brain doesn't move when a recording starts.
+                        Text(verbatim: " ").accessibilityHidden(true)
                     }
                 }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
             }
         }
     }
@@ -100,15 +106,30 @@ struct CaptureScreen: View {
         // A swipe spins the brain. It takes over from the button, so only a real tap records.
         .highPriorityGesture(
             DragGesture(minimumDistance: 12)
-                .updating($isSpinning) { _, isSpinning, _ in isSpinning = true }
-                .onChanged { spin.drag(to: $0.translation) }
-                .onEnded { spin.flick($0.velocity.width) }
+                .updating($isSpinning) { drag, isSpinning, _ in isSpinning = isOnBrain(drag.startLocation) }
+                .onChanged { if isOnBrain($0.startLocation) { spin.drag(to: $0.translation) } }
+                .onEnded { if isOnBrain($0.startLocation) { spin.flick($0.velocity.width) } else { openIdeas(after: $0) } }
         )
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { brainSize = $0 }
         .onChange(of: isSpinning) { _, isSpinning in if !isSpinning { spin.letGo() } }
         .disabled(phase == .preparing || phase == .finishing)
         .accessibilityLabel(start == nil ? "Record an idea" : "Stop and save")
         .sensoryFeedback(trigger: notice) { _, now in now == nil ? nil : .warning }
         .sensoryFeedback(trigger: start != nil) { _, now in now ? .start : .stop }
+    }
+
+    /// The brain is wider than it is high, and leaves room for a swipe at both edges of the screen.
+    private func isOnBrain(_ point: CGPoint) -> Bool {
+        let width = min(brainSize.width * 0.4, brainSize.height * 0.45), height = brainSize.height * 0.32
+        guard width > 0, height > 0 else { return true }
+        let x = (point.x - brainSize.width / 2) / width, y = (point.y - brainSize.height / 2) / height
+        return x * x + y * y < 1
+    }
+
+    /// Both directions work, so nobody has to remember which one it is.
+    private func openIdeas(after swipe: DragGesture.Value) {
+        let across = abs(swipe.predictedEndTranslation.width)
+        if phase == .idle, !isJustSaved, across > 80, abs(swipe.translation.width) > abs(swipe.translation.height) * 1.5 { openIdeas() }
     }
 
     @ViewBuilder private var words: some View {
@@ -162,7 +183,7 @@ private struct BrainStyle: ButtonStyle {
 
 #Preview("Ready") {
     NavigationStack {
-        CaptureScreen(phase: .idle, transcript: Transcript(), level: 0, toggle: {}, discard: {})
+        CaptureScreen(phase: .idle, transcript: Transcript(), level: 0, toggle: {}, discard: {}, openIdeas: {})
     }
 }
 
@@ -171,6 +192,6 @@ private struct BrainStyle: ButtonStyle {
     transcript.add("Gym app that times the rest between sets.", isFinal: true)
     transcript.add("It should learn how long", isFinal: false)
     return NavigationStack {
-        CaptureScreen(phase: .recording(since: .now), transcript: transcript, level: 0.7, toggle: {}, discard: {})
+        CaptureScreen(phase: .recording(since: .now), transcript: transcript, level: 0.7, toggle: {}, discard: {}, openIdeas: {})
     }
 }

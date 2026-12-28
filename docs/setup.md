@@ -6,7 +6,7 @@ You need a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen),
 
 1. Create `Config/Local.xcconfig` with `DEVELOPMENT_TEAM = YOURTEAMID`.
 2. Run `xcodegen`, open `IdeaCapture.xcodeproj` and run it on your iPhone.
-3. Is your vault on the iPhone? Choose its folder in Sparkdust's Settings. For a vault on your Mac, see the next section.
+3. Is your vault on the iPhone? Choose its folder in Sparkdust's Settings: swipe next to the brain to open your ideas, and tap the gear. For a vault on your Mac, see the next section.
 
 ## The AI on your Mac (optional: without it, notes are saved as spoken)
 
@@ -47,5 +47,5 @@ It only renews the version you approved, waits while an idea is being recorded, 
 | Folder | What's in it |
 | --- | --- |
 | `App/` | The iPhone app: screens, recording and the brain |
-| `IdeaCore/` | Ideas, notes, the vault and the AI connections, with 117 tests, and a comparison that scores AI models on 40 made-up ideas and 26 questions |
+| `IdeaCore/` | Ideas, notes, the vault and the AI connections, with 119 tests, and a comparison that scores AI models on 40 made-up ideas and 26 questions |
 | `mac/` | The gatekeeper, the MCP server and the weekly renewal that run on the Mac |

@@ -9,13 +9,13 @@ struct OllamaClient: Sendable {
 
     /// Gives back what the model wrote, which follows the schema unless the model misbehaved.
     /// `onProgress` gets everything written so far, again and again while the model writes.
-    /// The first idea after a break takes longer, because the Mac has to load the model.
+    /// After a break, the Mac has to load the model first.
     func answer(
-        to messages: [[String: Any]], schema: [String: Any], timeout: TimeInterval = 120,
+        to messages: [[String: Any]], schema: [String: Any], timeout: TimeInterval = 120, longest: Int? = nil,
         onProgress: (@Sendable (String) async -> Void)? = nil
     ) async throws(CleanupFailure) -> String {
         let request: URLRequest
-        do { request = try self.request(messages, schema: schema, timeout: timeout) } catch { throw .unreadable }
+        do { request = try self.request(messages, schema: schema, timeout: timeout, longest: longest) } catch { throw .unreadable }
         do {
             let (lines, response) = try await transport.lines(for: request)
             guard let status = (response as? HTTPURLResponse)?.statusCode else { throw CleanupFailure.unreadable }
@@ -45,11 +45,13 @@ struct OllamaClient: Sendable {
         }
     }
 
-    private func request(_ messages: [[String: Any]], schema: [String: Any], timeout: TimeInterval) throws -> URLRequest {
+    private func request(_ messages: [[String: Any]], schema: [String: Any], timeout: TimeInterval, longest: Int?) throws -> URLRequest {
         var request = URLRequest(url: server.appending(path: "api/chat"))
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "content-type")
+        var options: [String: Any] = ["temperature": 0, "num_ctx": 16_384]
+        options["num_predict"] = longest
         let body: [String: Any] = [
             "model": model,
             // The gatekeeper gives up when Ollama is silent for two minutes. In parts, a long answer never is.
@@ -57,7 +59,7 @@ struct OllamaClient: Sendable {
             "think": false,
             "format": schema,
             "keep_alive": "10m",
-            "options": ["temperature": 0, "num_ctx": 16_384],
+            "options": options,
             "messages": messages,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)

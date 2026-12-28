@@ -40,6 +40,15 @@ public struct OllamaCleaner: IdeaCleaner {
         ))
     }
 
+    /// Loading the model takes longer than tidying a short idea. It can also read its instructions ahead of time,
+    /// as they are the same for every idea. What it answers doesn't matter.
+    public func getReady() async {
+        _ = try? await client.answer(
+            to: [["role": "system", "content": Tidying.instructions], ["role": "user", "content": "{}"]],
+            schema: Tidying.schema(hasScreenshot: false), longest: 1
+        )
+    }
+
     /// The Mac writes out everything that was said, so half an hour of talking takes it over two minutes.
     /// Giving up too early would send the same idea again and again, with every newer one stuck behind it.
     static func timeout(for transcript: String) -> TimeInterval { 120 + Double(transcript.count) / 50 }

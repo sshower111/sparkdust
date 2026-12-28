@@ -150,6 +150,7 @@ final class CaptureModel {
             try await recorder.start(likelyWords: LikelyWords.list(topics: topics), recording: mac == nil ? nil : store.recordingFile(for: idea.id))
             phase = .recording(since: Date())
             UIApplication.shared.isIdleTimerDisabled = true
+            if let cleaner = try? cleaner() { Task { await cleaner.getReady() } }
         } catch {
             current = nil
             screenshot = nil
@@ -309,6 +310,9 @@ final class CaptureModel {
         // Looks again each time, so an idea finished during a slow cleanup is picked up too. Oldest first.
         while var idea = ideas.last(where: { $0.status == .waiting && !tried.contains($0.id) }) {
             tried.insert(idea.id)
+            // Until the note is in the vault, so its page changes only once.
+            if idea.tidy == nil { tidying = idea.id }
+            defer { tidying = nil }
             var mustWait = false
             do {
                 let place = self.vault
@@ -318,8 +322,6 @@ final class CaptureModel {
                 UserDefaults.standard.set(topics, forKey: Self.topicsKey)
                 if idea.tidy == nil {
                     do {
-                        tidying = idea.id
-                        defer { tidying = nil }
                         try await listenAgain(to: &idea)
                         idea.tidy = try await cleaner().clean(idea.transcript, screenshot: picture, vault: vault)
                     } catch let failure as CleanupFailure where !failure.isWorthWaitingFor {
@@ -458,6 +460,14 @@ extension CaptureModel {
                 try? await Task.sleep(for: .seconds(2))
                 finished = ideas[0].id
                 phase = .idle
+            }
+        case "tidying":
+            let tidy = ideas[0].tidy
+            (ideas[0].tidy, ideas[0].status, tidying) = (nil, .waiting, ideas[0].id)
+            finished = ideas[0].id
+            Task {
+                try? await Task.sleep(for: .seconds(6))
+                (ideas[0].tidy, ideas[0].status, tidying) = (tidy, .saved, nil)
             }
         case "empty": notice = Self.nothingHeard
         case "listening": question.showSample()

@@ -12,6 +12,9 @@ struct HomeView: View {
 
     @Environment(CaptureModel.self) private var model
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var hasSwitchControl
     @State private var showsSettings = false
     @State private var path: [Page] = []
 
@@ -25,23 +28,20 @@ struct HomeView: View {
                 isJustSaved: model.finished != nil,
                 notice: model.notice,
                 toggle: { Task { await model.toggle() } },
-                discard: { Task { await model.discard() } }
+                discard: { Task { await model.discard() } },
+                openIdeas: { if path.isEmpty { path = [.ideas] } }
             )
-            .toolbar {
-                if model.phase == .idle {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Ideas", systemImage: "list.bullet") { path = [.ideas] }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                    }
-                }
-            }
             .safeAreaInset(edge: .bottom) {
                 reminder
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 8)
+                    // Next to the floating button, or above it when the words are large.
+                    .padding(.horizontal, needsButton && !textSize.isAccessibilitySize ? 92 : 24)
+                    .padding(.bottom, needsButton && textSize.isAccessibilitySize ? 76 : 8)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if needsButton, model.phase == .idle {
+                    FloatingButton(title: "Ideas", symbol: "list.bullet") { path = [.ideas] }.transition(.opacity)
+                }
             }
             .navigationDestination(for: Page.self) { page in
                 Group {
@@ -99,6 +99,9 @@ struct HomeView: View {
         #endif
     }
 
+    /// A swipe opens the ideas. For people who can't swipe like that, there is a button.
+    private var needsButton: Bool { hasVoiceOver || hasSwitchControl }
+
     /// Only there when ideas can't reach the vault.
     @ViewBuilder private var reminder: some View {
         if model.phase == .idle {
@@ -122,6 +125,9 @@ struct HomeView: View {
             ask: { path.append(.chat) }
         )
         .navigationTitle("Ideas")
+        .toolbar {
+            Button("Settings", systemImage: "gearshape") { showsSettings = true }
+        }
     }
 
     /// In the app if it can be, and in Obsidian otherwise.
@@ -165,31 +171,38 @@ struct IdeaDetail: View {
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel(idea.tidy?.picture ?? "Your screenshot")
                 }
-                if let tidy = idea.tidy {
-                    note(tidy).transition(.opacity)
-                } else {
-                    NoteWords(text: idea.transcript)
+                // On top of each other, so the tidy note takes the place of the spoken words without a jump.
+                ZStack(alignment: .topLeading) {
+                    if let tidy = idea.tidy {
+                        note(tidy).transition(.blurReplace)
+                    } else {
+                        NoteWords(text: idea.transcript).transition(.blurReplace)
+                    }
                 }
-                if isTidying {
-                    Label { Text("Tidying up…") } icon: { ProgressView() }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                } else if let obsidianLink {
-                    Link("Open in Obsidian", destination: obsidianLink)
+                if !isTidying, let obsidianLink {
+                    Link("Open in Obsidian", destination: obsidianLink).transition(.opacity)
                 } else {
-                    Text(idea.status == .saved ? "In your vault." : idea.problem ?? "Waiting to be saved to your vault.")
+                    Text(state)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
             .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: idea.tidy)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: isTidying)
         }
         .task(id: idea.id) { picture = await model.picture(of: idea) }
         .navigationTitle(idea.createdAt.formatted(.dateTime.month().day().hour().minute()))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var state: String {
+        // Nobody has to wait for the tidying: the words are safe on the phone.
+        if isTidying { return "Saved. Sparkling…" }
+        return idea.status == .saved ? "In your vault." : idea.problem ?? "Waiting to be saved to your vault."
     }
 
     private func note(_ tidy: CleanedIdea) -> some View {

@@ -81,7 +81,7 @@ until about two, so that's where the tomatoes should go...
 - **Nothing gets lost.** A draft is saved while you talk. If the Mac can't be reached, the idea waits on the phone.
 - **AI that gets checked.** What it writes can't leave the Sparkdust folder or link to notes that don't exist. The model earned its place on 40 made-up ideas and 26 questions.
 - **Reachable anywhere.** [Tailscale](https://tailscale.com) links the phone and the Mac privately, and a [small gatekeeper](mac/gatekeeper.py) lets the phone do just three things: get an answer, get a write-up, and add a note to the Sparkdust folder.
-- **117 automated tests** for the app's core, and more for the Mac side.
+- **119 automated tests** for the app's core, and more for the Mac side.
 
 ## Private by design
 

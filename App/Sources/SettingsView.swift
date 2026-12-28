@@ -30,7 +30,7 @@ struct SettingsView: View {
                     Text("Obsidian vault")
                 } footer: {
                     Text(model.macVault == nil
-                        ? "Pick the folder that has your vault's name. Your notes go into a folder called \(Note.home), sorted by topic once they're tidied."
+                        ? "Pick the folder that has your vault's name. Your notes go into a folder called \(Note.home), sorted by topic once they've sparkled."
                         : "Notes go straight into the \(Note.home) folder of the vault on your Mac, sorted by topic. Nothing has to be synced.")
                 }
 
@@ -49,7 +49,7 @@ struct SettingsView: View {
                             .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } header: {
-                    Text("Tidy up with your Mac")
+                    Text("Sparkle with your Mac")
                 } footer: {
                     Text("Free and private. Your Mac writes down what you said and deletes the recording. Its AI then adds a title, summary, action items, topic and links. When the Mac can't be reached, ideas wait here.")
                 }

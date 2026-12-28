@@ -373,6 +373,31 @@ private func failure(from transport: FakeTransport, key: String? = "test-key") a
         #expect(body["model"] as? String == OllamaCleaner.defaultModel)
     }
 
+    /// The wake-up only helps if the Mac gets to see exactly what the idea will start with.
+    @Test func wakesTheMacWithTheSameInstructions() async throws {
+        func sent(_ transport: FakeTransport) async throws -> (instructions: String?, options: [String: Double], timing: String?) {
+            let request = try #require(await transport.requests.first)
+            let json = try JSONSerialization.jsonObject(with: try #require(request.httpBody))
+            let body = try #require(json as? [String: Any])
+            let messages = body["messages"] as? [[String: String]]
+            return (messages?.first?["content"], try #require(body["options"] as? [String: Double]), body["keep_alive"] as? String)
+        }
+        let early = FakeTransport(body: try reply("{", done: "length")), later = FakeTransport(body: try reply(goodAnswer))
+        await OllamaCleaner(server: mac, transport: early).getReady()
+        _ = try await OllamaCleaner(server: mac, transport: later).clean(spoken, vault: vault)
+        let (wake, idea) = (try await sent(early), try await sent(later))
+        #expect(wake.instructions != nil && wake.instructions == idea.instructions && wake.timing == idea.timing)
+        // It mustn't write a whole note about nothing, and a real idea has no limit.
+        #expect(wake.options["num_predict"] == 1 && idea.options["num_predict"] == nil)
+        // Another size would make the Mac load the model again.
+        #expect(wake.options["num_ctx"] == idea.options["num_ctx"])
+    }
+
+    @Test func aSleepingMacDoesNotDisturbTheRecording() async {
+        await OllamaCleaner(server: mac, transport: FakeTransport(error: URLError(.cannotConnectToHost))).getReady()
+        await OllamaCleaner(server: mac, transport: FakeTransport(status: 403)).getReady()
+    }
+
     /// Ollama sends one JSON object per line, and only the last one says why it stopped.
     private func parts(_ texts: [String], last: String?) throws -> String {
         try (texts.map { ["message": ["content": $0], "done": false] } + (last.map { [["message": ["content": ""], "done": true, "done_reason": $0]] } ?? []))
